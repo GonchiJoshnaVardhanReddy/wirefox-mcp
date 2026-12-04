@@ -2,6 +2,8 @@
 
 WireFox registers 40 MCP tools. Every tool returns JSON-serializable data. Tool failures are raised as MCP `ToolError` with a typed `code`, `message` and `details`; execution failures inside `run_integration` are returned as a normalized result with `success=false` so the client can inspect the scan record and error code.
 
+For a generated flat inventory of every MCP tool, integration key and operation name, see [All tool names](tool-names.md).
+
 Approval decisions are deliberately not tools. See [Safety and governance](safety.md).
 
 ## Server and governance

@@ -226,6 +226,7 @@ Tests mock subprocesses and HTTP services; they do not require external security
 - [Configuration](docs/configuration.md)
 - [Integrations](docs/integrations.md)
 - [Tools reference](docs/tools.md)
+- [All tool names](docs/tool-names.md)
 - [Workflows](docs/workflows.md)
 - [Evidence and reporting](docs/evidence-and-reporting.md)
 - [Deployment](docs/deployment.md)
