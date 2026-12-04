@@ -1,0 +1,143 @@
+# Configuration
+
+WireFox uses `pydantic-settings`. Every setting is available as an environment variable with the `WIREFOX_` prefix, or in a `.env` file in the working directory. Environment variables win over `.env`.
+
+Start from [`.env.example`](../.env.example). Never commit a real `.env`.
+
+```bash
+cp .env.example .env
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+## Runtime
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WIREFOX_ENVIRONMENT` | `development` | `development`, `test` or `production` |
+| `WIREFOX_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+| `WIREFOX_LOG_JSON` | `true` | Structured JSON logs; set `false` for human-readable logs |
+| `WIREFOX_APP_NAME` | `WireFox MCP` | Display name |
+| `WIREFOX_APP_VERSION` | `0.1.0` | Reported server version |
+
+## Storage
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WIREFOX_DATA_DIR` | `./data` | Evidence, artifacts, reports and the default SQLite directory |
+| `WIREFOX_DATABASE_URL` | `sqlite+aiosqlite:///./data/wirefox.db` | SQLAlchemy async URL. `sqlite:///` and `postgresql://` are normalized automatically |
+| `WIREFOX_RETENTION_DAYS` | `30` | Retention window used by `purge_expired` |
+| `WIREFOX_NEO4J_URI` | empty | Enables the Neo4j mirror, e.g. `neo4j+s://...` |
+| `WIREFOX_NEO4J_USERNAME` | `neo4j` | Neo4j username |
+| `WIREFOX_NEO4J_PASSWORD` | empty | Neo4j password |
+| `WIREFOX_NEO4J_DATABASE` | `neo4j` | Neo4j database name |
+
+PostgreSQL requires the optional extra:
+
+```bash
+pip install -e ".[postgres]"
+export WIREFOX_DATABASE_URL="postgresql+asyncpg://wirefox:password@127.0.0.1:5432/wirefox"
+```
+
+SQLite runs with WAL, foreign keys and a 30-second busy timeout. Neo4j is optional; SQL always keeps the authoritative asset and relationship records.
+
+## MCP transport
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WIREFOX_TRANSPORT` | `stdio` | `stdio` or `streamable-http` |
+| `WIREFOX_MCP_HTTP_HOST` | `127.0.0.1` | HTTP bind host |
+| `WIREFOX_MCP_HTTP_PORT` | `8765` | HTTP bind port |
+| `WIREFOX_MCP_HTTP_PATH` | `/mcp` | Streamable HTTP endpoint |
+| `WIREFOX_MCP_HTTP_AUTH_TOKEN` | empty | Bearer token. Required for HTTP unless insecure mode is explicitly enabled |
+| `WIREFOX_ALLOW_INSECURE_HTTP` | `false` | Permit HTTP without a token. Isolated local testing only |
+| `WIREFOX_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated Host-header allow-list |
+| `WIREFOX_MCP_ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | Comma-separated Origin allow-list |
+| `WIREFOX_HTTP_RATE_LIMIT_PER_MINUTE` | `120` | Inbound HTTP request budget (reserved for deployment controls) |
+
+The server refuses to start Streamable HTTP with no token unless `WIREFOX_ALLOW_INSECURE_HTTP=true`. Requests must send `Authorization: Bearer <token>`. The token comparison is constant-time. DNS-rebinding protection validates Host and Origin headers.
+
+## Execution limits
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WIREFOX_MAX_CONCURRENCY` | `4` | Global adapter concurrency (1-64) |
+| `WIREFOX_MAX_TARGETS` | `256` | Reserved; not currently enforced. Workflow fan-out is capped per step |
+| `WIREFOX_DEFAULT_TIMEOUT_SECONDS` | `300` | Default operation timeout |
+| `WIREFOX_MAX_OUTPUT_BYTES` | `8388608` | Per-process stdout/stderr cap |
+| `WIREFOX_DEFAULT_RPS` | `5.0` | Reserved; the engagement's `max_rps` is authoritative |
+| `WIREFOX_HTTP_TIMEOUT_SECONDS` | `30` | HTTP adapter timeout |
+| `WIREFOX_HTTP_MAX_RETRIES` | `3` | Retries for retryable HTTP statuses |
+| `WIREFOX_HTTP_MAX_RESPONSE_BYTES` | `20971520` | HTTP response cap |
+| `WIREFOX_HTTP_VERIFY_TLS` | `true` | Verify TLS certificates for API adapters |
+| `WIREFOX_HTTP_TRUST_ENV` | `false` | Honor `HTTP(S)_PROXY` for adapter HTTP calls |
+| `WIREFOX_TOOL_HEALTH_CACHE_SECONDS` | `120` | Tool status cache |
+| `WIREFOX_PASSTHROUGH_ENV` | empty | Comma-separated environment variables passed to child tools. Use sparingly |
+| `WIREFOX_DISABLED_TOOLS` | empty | Comma-separated integration keys to disable |
+
+Child processes receive a minimal environment (PATH, home, temp and OS essentials) plus only the variables listed in `WIREFOX_PASSTHROUGH_ENV`. API credentials are not passed to CLI tools unless you explicitly add them there.
+
+## Governance
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WIREFOX_SCOPE_REQUIRED` | `true` | Keep enabled. Disabling it removes the engagement requirement |
+| `WIREFOX_BLOCK_PRIVATE_IPS` | `true` | Block RFC1918, loopback, link-local and reserved addresses |
+| `WIREFOX_LAB_MODE` | `false` | Sets `block_private_ips=false` for lab use. The engagement must still allow private IPs |
+| `WIREFOX_ALLOW_AGENT_SCOPE_CREATION` | `false` | Allow MCP clients to create/close engagements |
+| `WIREFOX_MAX_REDIRECTS` | `5` | HTTP redirect limit for adapters that follow redirects |
+
+`WIREFOX_SCOPE_REQUIRED=false` is intended only for isolated development. Do not use it against real targets.
+
+## API credentials
+
+Credentials are read only by the adapters that declare them. A missing required credential produces `API_KEY_REQUIRED`, not a fake success.
+
+| Variable | Adapter | Required |
+| --- | --- | --- |
+| `WIREFOX_SHODAN_API_KEY` | Shodan | Yes |
+| `WIREFOX_CENSYS_API_ID` + `WIREFOX_CENSYS_API_SECRET` | Censys | Yes |
+| `WIREFOX_CENSYS_BASE_URL` | Censys endpoint | No (default `https://search.censys.io/api/v2`) |
+| `WIREFOX_VIRUSTOTAL_API_KEY` | VirusTotal | Yes |
+| `WIREFOX_URLSCAN_API_KEY` | URLScan | No (public search may work; key raises limits) |
+| `WIREFOX_SECURITYTRAILS_API_KEY` | SecurityTrails | Yes |
+| `WIREFOX_ALIENVAULT_OTX_API_KEY` | AlienVault OTX | No |
+| `WIREFOX_GREYNOISE_API_KEY` | GreyNoise | No (community endpoint) |
+| `WIREFOX_HIBP_API_KEY` | Have I Been Pwned | Yes |
+| `WIREFOX_GITHUB_TOKEN` | GitHub code search | Yes |
+| `WIREFOX_FOFA_API_KEY` + `WIREFOX_FOFA_EMAIL` | FOFA | Both required by the adapter |
+| `WIREFOX_ZOOMEYE_API_KEY` | ZoomEye | Yes |
+| `WIREFOX_NVD_API_KEY` | NIST NVD | No (raises rate limits) |
+| `WIREFOX_ZAP_URL` + `WIREFOX_ZAP_API_KEY` | OWASP ZAP | URL required; key optional |
+| `WIREFOX_SONARQUBE_URL` + `WIREFOX_SONARQUBE_TOKEN` | SonarQube | Both required |
+| `WIREFOX_DEPENDENCY_TRACK_URL` + `WIREFOX_DEPENDENCY_TRACK_API_KEY` | Dependency-Track | Both required |
+| `WIREFOX_NETBOX_URL` + `WIREFOX_NETBOX_TOKEN` | NetBox | Both required |
+
+Self-hosted URLs must use HTTPS unless they point at localhost. This prevents accidentally sending tokens over plaintext.
+
+The following credentials exist in settings but are reserved for manual-only integrations and are not used by an executable adapter in this version: `WIREFOX_DEFECTDOJO_URL`, `WIREFOX_DEFECTDOJO_API_KEY`, `WIREFOX_MOBSF_URL`, `WIREFOX_MOBSF_API_KEY`, `WIREFOX_BURP_ENTERPRISE_URL`, `WIREFOX_BURP_ENTERPRISE_API_KEY`, `WIREFOX_VULNERS_API_KEY`.
+
+## Secret handling
+
+- Settings that hold secrets use `SecretStr`.
+- `wirefox config` prints `***` for configured secrets and `null` for unset ones.
+- Audit records redact secret-like keys recursively.
+- Logs avoid request headers and raw credentials.
+- URLs with embedded credentials are rejected.
+- Error messages redact URL userinfo and query values that look secret.
+
+Redaction is defense in depth, not permission to put secrets in target URLs or tool parameters.
+
+## Precedence and troubleshooting
+
+1. Process environment variables.
+2. `.env` in the current working directory.
+3. Field defaults.
+
+Check what the process sees:
+
+```bash
+wirefox config
+wirefox doctor
+```
+
+`wirefox config` shows the effective non-secret configuration and credential presence. If a value looks wrong, confirm you are running from the expected directory and that no shell profile exports an older `WIREFOX_*` value.

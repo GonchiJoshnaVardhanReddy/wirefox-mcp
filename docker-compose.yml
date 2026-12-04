@@ -1,0 +1,50 @@
+services:
+  wirefox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wirefox-mcp:local
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      WIREFOX_ENVIRONMENT: production
+      WIREFOX_DATA_DIR: /data
+      WIREFOX_DATABASE_URL: ${WIREFOX_DATABASE_URL:-sqlite+aiosqlite:////data/wirefox.db}
+      WIREFOX_MCP_HTTP_AUTH_TOKEN: ${WIREFOX_MCP_HTTP_AUTH_TOKEN:-}
+      WIREFOX_ALLOWED_HOSTS: ${WIREFOX_ALLOWED_HOSTS:-127.0.0.1,localhost}
+      WIREFOX_MCP_ALLOWED_ORIGINS: ${WIREFOX_MCP_ALLOWED_ORIGINS:-http://localhost:*,http://127.0.0.1:*}
+      WIREFOX_LOG_JSON: "true"
+    volumes:
+      - wirefox-data:/data
+    healthcheck:
+      test: ["CMD", "wirefox", "version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  # Optional PostgreSQL backend. Start with:
+  #   docker compose --profile postgres up -d
+  # and set:
+  #   WIREFOX_DATABASE_URL=postgresql+asyncpg://wirefox:${POSTGRES_PASSWORD}@postgres:5432/wirefox
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: wirefox
+      POSTGRES_USER: wirefox
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    volumes:
+      - wirefox-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wirefox -d wirefox"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  wirefox-data:
+  wirefox-postgres:
