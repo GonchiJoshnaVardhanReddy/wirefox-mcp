@@ -43,7 +43,7 @@ Most "AI pentest" wrappers let the model decide what is in scope, approve its ow
 | Normalization | Typed `NormalizedResult`, findings, assets, relations, audit records |
 | Workflows | `passive_recon`, `web_assessment`, `web_content` and `sbom_supply_chain` pipelines with approval pauses and SHA-256 SBOM artifact staging |
 | Reporting | Markdown, JSON and SARIF reports from persisted data only; finding correlation and prioritization helpers |
-| Integrations | 186 catalogue entries (123 executable across CLI/API/library/MCP, 63 manual handoffs): passive/active recon, web & API testing, code/SBOM/supply-chain/IaC, Active Directory, cloud, network/PCAP/IDS, mobile/RE, vulnerability intel and reporting |
+| Integrations | **186** catalogue entries / **240** operations (**123** executable with 177 operations across CLI/API/library/MCP, **63** manual handoffs; verification: 6 `tested`, 75 `fixture_tested`, 42 `template`, 63 `manual`) across recon, web & API testing, code/SBOM/supply-chain/IaC, Active Directory, cloud, network/PCAP/IDS, mobile/RE, vulnerability intel and reporting |
 | Burp & Caido | Local Burp Suite MCP (`burp_suite`) and strictly read-only Caido MCP (`caido_mcp`) integrations with scope post-filtering, explicit allowlists and secret redaction |
 
 ## Safety model
@@ -55,10 +55,10 @@ MCP client
 ExecutionService
    ├─ 1. Tool/operation must exist in the registry
    ├─ 2. Engagement must exist, be active, unexpired and inside its window
-   ├─ 3. Target must match authorized domains/ranges and exclusions
-   ├─ 4. Active operations re-resolve DNS and re-check every address
-   ├─ 5. Intrusive/sensitive operations require a valid, unconsumed approval
-   ├─ 6. Emergency stop is checked before every run
+   ├─ 3. Target must match authorized domains/CIDRs, exclusions & per-class scope (`interface`/`device` always explicit, no wildcards)
+   ├─ 4. Active, sensitive and intrusive network operations re-resolve DNS and block private/CGNAT/reserved ranges
+   ├─ 5. Intrusive/sensitive operations verify and atomically consume a parameter-bound single-use approval
+   ├─ 6. Emergency stop is checked before planning and right before execution
    ├─ 7. Concurrency, rate limit, timeout and output caps apply
    ├─ 8. Raw output is stored as SHA-256 evidence
    ├─ 9. Results/findings/assets are persisted and audited
@@ -148,13 +148,17 @@ All settings use the `WIREFOX_` prefix and can be provided via environment varia
 | `WIREFOX_MCP_HTTP_HOST` / `PORT` / `PATH` | `127.0.0.1` / `8765` / `/mcp` | HTTP bind and endpoint |
 | `WIREFOX_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Host-header allow-list for HTTP |
 | `WIREFOX_SCOPE_REQUIRED` | `true` | Keep enabled |
-| `WIREFOX_BLOCK_PRIVATE_IPS` | `true` | Blocks RFC1918/loopback/link-local targets |
+| `WIREFOX_BLOCK_PRIVATE_IPS` | `true` | Blocks private, loopback, link-local, CGNAT (`100.64.0.0/10`) and reserved targets |
 | `WIREFOX_ALLOW_AGENT_SCOPE_CREATION` | `false` | Allows MCP clients to create/close engagements |
+| `WIREFOX_REQUIRE_EXPLICIT_TARGET_AUTHORIZATION` | `false` | Requires explicit per-class authorization for non-network targets (`interface` and `device` always require explicit entries) |
+| `WIREFOX_HTTP_RATE_LIMIT_PER_MINUTE` | `120` | Per-client request limit per minute for Streamable HTTP transport |
 | `WIREFOX_MAX_CONCURRENCY` | `4` | Global execution concurrency |
 | `WIREFOX_DEFAULT_TIMEOUT_SECONDS` | `300` | Default per-operation timeout |
 | `WIREFOX_DISABLED_TOOLS` | empty | Comma-separated integration keys to disable |
 | `WIREFOX_BURP_SUITE_ENABLED` | `false` | Enable the local Burp Suite MCP integration |
 | `WIREFOX_BURP_SUITE_URL` | `http://127.0.0.1:9876` | Burp MCP SSE endpoint or full Streamable HTTP URL |
+| `WIREFOX_CAIDO_MCP_ENABLED` | `false` | Enable the strictly read-only Caido MCP integration |
+| `WIREFOX_CAIDO_MCP_URL` | empty | Caido MCP SSE/Streamable HTTP endpoint (defaults to `stdio` via `caido-mcp-server serve`) |
 
 Credential variables are documented in [docs/configuration.md](docs/configuration.md). Secrets are redacted from logs, audit records and configuration output.
 
@@ -168,6 +172,8 @@ wirefox serve --transport streamable-http --host 127.0.0.1 --port 8765
 Requests must send `Authorization: Bearer <token>`. The server refuses to start HTTP without a token unless `WIREFOX_ALLOW_INSECURE_HTTP=true` is set for isolated testing. Host and Origin headers are validated.
 
 ## Tool surface
+
+WireFox exposes **40** MCP tools, **6** static resources, **1** resource template, **4** prompts and **4** built-in workflows (see [docs/tool-names.md](docs/tool-names.md) for the complete generated inventory):
 
 Governance and catalog:
 
@@ -188,9 +194,13 @@ Execution and results:
 - `workflow_definitions`, `workflow_start`, `workflow_status`, `workflow_list`, `workflow_resume`, `workflow_cancel`
 - `emergency_stop`, `audit_list`
 
-Resources: `wirefox://governance`, `wirefox://integrations`, `wirefox://engagements`, `wirefox://engagement/{id}/summary`, `wirefox://docs/operating-rules`, `wirefox://docs/quickstart`, `wirefox://standards`.
+Resources (6 static): `wirefox://governance`, `wirefox://integrations`, `wirefox://engagements`, `wirefox://docs/operating-rules`, `wirefox://docs/quickstart`, `wirefox://standards`.
 
-Prompts: `authorized_assessment_plan`, `intrusive_validation_review`, `findings_triage`, `client_report_outline`.
+Resource template (1): `wirefox://engagement/{engagement_id}/summary`.
+
+Prompts (4): `authorized_assessment_plan`, `intrusive_validation_review`, `findings_triage`, `client_report_outline`.
+
+Workflows (4): `passive_recon`, `web_assessment`, `web_content`, `sbom_supply_chain`.
 
 ## Integration classification
 
@@ -198,7 +208,7 @@ The authoritative matrix is [docs/integrations.md](docs/integrations.md). Summar
 
 **Implemented and executable** (123 integrations across 14 modules; subject to installation/credentials):
 
-- Active & passive reconnaissance: dnsrecon, Fierce, dnsgen, gotator, MassDNS, Gowitness, EyeWitness, Subfinder, OWASP Amass, theHarvester, gau, waybackurls, ParamSpider, whois, Maigret, Sherlock, crt.sh, Shodan, Censys, VirusTotal, URLScan, SecurityTrails, AlienVault OTX, GreyNoise, HIBP, GitHub (Code & Security Advisories), Common Crawl, FOFA, ZoomEye, Wayback CDX, dnspython
+- Active & passive reconnaissance: Nmap, Masscan, Naabu, RustScan, dnsrecon, Fierce, dnsgen, gotator, MassDNS, Gowitness, EyeWitness, Subfinder, OWASP Amass, theHarvester, gau, waybackurls, ParamSpider, WHOIS, Maigret, Sherlock, crt.sh, Shodan, Censys, VirusTotal, URLScan.io, SecurityTrails, AlienVault OTX, GreyNoise, HIBP, GitHub Code Search & Advisories, Common Crawl, FOFA, ZoomEye, Wayback Machine CDX, DNS Resolver
 - Web & API discovery/testing: Dirsearch, Feroxbuster, Gobuster, Wappalyzer, Arjun, Kiterunner, LinkFinder, xnLinkFinder, Hakrawler, GoSpider, SecretFinder, subjs, ffuf, httpx, dnsx, Katana, WhatWeb, Wafw00f, Nuclei, Nikto, WPScan, Dalfox, JWT Tool, Schemathesis, RESTler, Postman, Interactsh, mitmproxy, testssl.sh, SSLyze, OWASP ZAP
 - Local MCP integrations: Burp Suite MCP (`burp_suite`, see [Burp Suite Community](docs/burp-community.md)) and strictly read-only Caido MCP (`caido_mcp`, see [Caido MCP](docs/caido-mcp.md))
 - Code, SBOM, supply-chain & IaC: Syft, Grype, OSV-Scanner, OWASP Dependency-Check, Dockle, CodeQL, Bandit, gosec, Brakeman, detect-secrets, TruffleHog, OpenSSF Scorecard, Checkov, KICS, Kubescape, Lynis, Trivy, Semgrep, Gitleaks, Prowler, kube-bench, SonarQube, Dependency-Track
@@ -222,7 +232,11 @@ ruff check .
 mypy src
 ```
 
-Tests mock subprocesses and HTTP services; they do not require external security tools, credentials or network access.
+The offline test suite (118 tests) mocks subprocesses and HTTP services; it does not require external security tools, credentials or network access. Regenerate the complete tool, resource, prompt, workflow and integration inventory with:
+
+```bash
+python scripts/generate_tool_names.py
+```
 
 ## Documentation
 
@@ -247,7 +261,7 @@ Tests mock subprocesses and HTTP services; they do not require external security
 
 ## Limitations
 
-- Adapters marked `verification=template` were written against documented interfaces but were not exercised against a live service in the build environment. They report readiness honestly.
+- Across the 186 registered entries, **6** are verified live (`tested`), **75** have mocked fixture coverage (`fixture_tested`), **42** are marked `verification=template` (written against documented interfaces without live-service verification in the build environment), and **63** are `manual` handoffs. See [docs/tool-names.md](docs/tool-names.md) for per-integration details.
 - Tool output schemas change between versions; parsers are defensive and surface parse errors instead of inventing data.
 - Neo4j is optional. When unavailable, SQL remains authoritative and graph-only views return empty results with an explanation.
 - Manual integrations require an operator. WireFox will not automate exploitation, credential access, persistence or evasion.

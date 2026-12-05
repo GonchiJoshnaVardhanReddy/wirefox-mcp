@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from wirefox.core.config import get_settings
+from wirefox.core.workflows import WORKFLOWS
 from wirefox.integrations.base import ToolSpec
 from wirefox.integrations.catalogue import build_registry
 from wirefox.server.app import create_server
@@ -43,9 +44,21 @@ def generate() -> str:
     settings = get_settings()
     registry = build_registry(settings)
     specs = registry.specs()
-    tools = asyncio.run(create_server().list_tools())
+    server = create_server()
+
+    async def _collect_surface():
+        return (
+            await server.list_tools(),
+            await server.list_resources(),
+            await server.list_resource_templates(),
+            await server.list_prompts(),
+        )
+
+    tools, resources, resource_templates, prompts = asyncio.run(_collect_surface())
 
     modes = Counter(spec.execution for spec in specs)
+    verifications = Counter(spec.verification for spec in specs)
+    safeties = Counter(spec.safety.value for spec in specs)
     manual = modes["manual"]
     executable = len(specs) - manual
     operations = sum(len(spec.operations) for spec in specs)
@@ -82,6 +95,18 @@ def generate() -> str:
         f"| Library integrations | {modes['library']} |",
         f"| MCP integrations | {modes['mcp']} |",
         f"| Manual integrations | {manual} |",
+        f"| Verification: `tested` | {verifications['tested']} |",
+        f"| Verification: `fixture_tested` | {verifications['fixture_tested']} |",
+        f"| Verification: `template` | {verifications['template']} |",
+        f"| Verification: `manual` | {verifications['manual']} |",
+        f"| Safety: `passive` | {safeties['passive']} |",
+        f"| Safety: `active` | {safeties['active']} |",
+        f"| Safety: `sensitive` | {safeties['sensitive']} |",
+        f"| Safety: `intrusive` | {safeties['intrusive']} |",
+        f"| MCP resources | {len(resources)} |",
+        f"| MCP resource templates | {len(resource_templates)} |",
+        f"| MCP prompts | {len(prompts)} |",
+        f"| Built-in workflows | {len(WORKFLOWS)} |",
         "",
         "## MCP tools",
         "",
@@ -94,6 +119,55 @@ def generate() -> str:
     for index, tool in enumerate(tools, start=1):
         description = _cell(tool.description or "")
         lines.append(f"| {index} | `{tool.name}` | {description} |")
+
+    lines.extend(
+        [
+            "",
+            "## MCP resources and templates",
+            "",
+            "| # | URI or template | Name | Description |",
+            "| --- | --- | --- | --- |",
+        ]
+    )
+    for index, resource in enumerate(resources, start=1):
+        desc = " ".join((resource.description or "").split()).replace("|", "\\|")
+        lines.append(
+            f"| {index} | `{resource.uri}` (static) | `{resource.name}` | {desc} |"
+        )
+    for offset, template in enumerate(resource_templates, start=len(resources) + 1):
+        desc = " ".join((template.description or "").split()).replace("|", "\\|")
+        lines.append(
+            f"| {offset} | `{template.uri_template}` (template) | "
+            f"`{template.name}` | {desc} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## MCP prompts",
+            "",
+            "| # | Prompt name | Arguments | Description |",
+            "| --- | --- | --- | --- |",
+        ]
+    )
+    for index, prompt in enumerate(prompts, start=1):
+        args = ", ".join(f"`{arg.name}`" for arg in (prompt.arguments or [])) or "none"
+        desc = " ".join((prompt.description or "").split()).replace("|", "\\|")
+        lines.append(f"| {index} | `{prompt.name}` | {args} | {desc} |")
+
+    lines.extend(
+        [
+            "",
+            "## Built-in workflows",
+            "",
+            "| # | Workflow | Steps | Description |",
+            "| --- | --- | --- | --- |",
+        ]
+    )
+    for index, workflow in enumerate(WORKFLOWS.values(), start=1):
+        steps = ", ".join(f"`{step.tool}.{step.operation}`" for step in workflow.steps)
+        desc = " ".join(workflow.description.split()).replace("|", "\\|")
+        lines.append(f"| {index} | `{workflow.name}` | {steps} | {desc} |")
 
     lines.extend(
         [
@@ -158,6 +232,11 @@ def generate() -> str:
         [
             "## Notes",
             "",
+            (
+                "- Verification tiers: `tested` (live verified), `fixture_tested` "
+                "(mocked fixtures), `template` (documented interface), "
+                "and `manual` (handoff only)."
+            ),
             "- MCP tool names are the callable names; integration keys are passed to "
             "`run_integration` as `tool`.",
             "- Manual integrations return `MANUAL_HANDOFF` and are never executed by WireFox.",

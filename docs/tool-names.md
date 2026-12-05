@@ -25,6 +25,18 @@ python scripts/generate_tool_names.py
 | Library integrations | 1 |
 | MCP integrations | 2 |
 | Manual integrations | 63 |
+| Verification: `tested` | 6 |
+| Verification: `fixture_tested` | 75 |
+| Verification: `template` | 42 |
+| Verification: `manual` | 63 |
+| Safety: `passive` | 61 |
+| Safety: `active` | 25 |
+| Safety: `sensitive` | 58 |
+| Safety: `intrusive` | 42 |
+| MCP resources | 6 |
+| MCP resource templates | 1 |
+| MCP prompts | 4 |
+| Built-in workflows | 4 |
 
 ## MCP tools
 
@@ -72,6 +84,36 @@ These are the **40** tools the MCP client can call. Approval decisions are not t
 | 38 | `workflow_cancel` | Cancel a workflow and any running scan it owns. |
 | 39 | `emergency_stop` | Activate emergency stop and cancel every running scan. Clearing the stop is intentionally CLI-only: `wirefox emergency-stop --clear`. |
 | 40 | `audit_list` | Read append-only audit records with redacted parameters. |
+
+## MCP resources and templates
+
+| # | URI or template | Name | Description |
+| --- | --- | --- | --- |
+| 1 | `wirefox://governance` (static) | `wirefox-governance` | Current scope, approval and emergency-stop posture. |
+| 2 | `wirefox://integrations` (static) | `wirefox-integrations` | Declared capabilities, safety class, verification level and readiness. |
+| 3 | `wirefox://engagements` (static) | `wirefox-engagements` | Engagement scope summary. Secrets and credentials are never included. |
+| 4 | `wirefox://docs/operating-rules` (static) | `wirefox-operating-rules` | Non-negotiable governance and safety rules. |
+| 5 | `wirefox://docs/quickstart` (static) | `wirefox-quickstart` | Operator workflow from engagement creation to approved execution. |
+| 6 | `wirefox://standards` (static) | `wirefox-standards` | OWASP WSTG, ASVS, API Top 10, CRS, CVSS and OpenAPI reference catalogs. |
+| 7 | `wirefox://engagement/{engagement_id}/summary` (template) | `wirefox-engagement-summary` | Counts and latest findings for one engagement. |
+
+## MCP prompts
+
+| # | Prompt name | Arguments | Description |
+| --- | --- | --- | --- |
+| 1 | `authorized_assessment_plan` | `engagement_id`, `target`, `objective` | Build a scope-first assessment plan using WireFox tools. |
+| 2 | `intrusive_validation_review` | `engagement_id`, `target`, `technique`, `tool`, `operation`, `params_json` | Prepare a human-reviewable plan for a potentially intrusive check. |
+| 3 | `findings_triage` | `engagement_id`, `focus` | Triage persisted findings without inventing severity or confidence. |
+| 4 | `client_report_outline` | `engagement_id`, `audience` | Create a report outline grounded in persisted engagement data. |
+
+## Built-in workflows
+
+| # | Workflow | Steps | Description |
+| --- | --- | --- | --- |
+| 1 | `passive_recon` | `subfinder.subdomain_discovery`, `crtsh.certificate_search`, `wayback.historical_urls`, `dns.dns_lookup`, `httpx.http_probe` | Passive subdomain, certificate, DNS and historical-URL collection. No intrusive steps; missing optional tools are skipped and reported. |
+| 2 | `web_assessment` | `httpx.http_probe`, `katana.crawl`, `testssl.tls_assessment`, `nuclei.vulnerability_scan` | HTTP fingerprinting, crawling, TLS review and a Nuclei scan. The Nuclei step pauses for human approval before execution. |
+| 3 | `web_content` | `httpx.http_probe`, `whatweb.fingerprint`, `ffuf.directory_fuzz` | HTTP probing, technology fingerprinting and bounded content discovery. Content discovery is intrusive and pauses for approval. |
+| 4 | `sbom_supply_chain` | `syft.dir_sbom`, `grype.dir_scan`, `osv_scanner.dependency_scan`, `detect_secrets.secret_scan` | Generate a CycloneDX SBOM with Syft, verify its SHA-256 evidence, scan it with Grype, check dependencies with OSV-Scanner and scan for secrets. |
 
 ## Integration catalogue
 
@@ -1363,6 +1405,7 @@ Every operation is scoped to its integration. Use the integration key plus the o
 
 ## Notes
 
+- Verification tiers: `tested` (live verified), `fixture_tested` (mocked fixtures), `template` (documented interface), and `manual` (handoff only).
 - MCP tool names are the callable names; integration keys are passed to `run_integration` as `tool`.
 - Manual integrations return `MANUAL_HANDOFF` and are never executed by WireFox.
 - `verification=template` means the adapter was written against documented interfaces but was not certified against a live service in this build environment.
