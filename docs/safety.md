@@ -110,6 +110,31 @@ wirefox emergency-stop --clear --by "Jane Operator" --reason "incident resolved"
 
 Use it when a target behaves unexpectedly, when authorization is withdrawn, or when a runaway workflow must stop.
 
+## Local MCP integrations (Burp Suite)
+
+The Burp Suite adapter connects outbound to a local MCP endpoint. That endpoint
+is an integration channel, not an authorized assessment target:
+
+- Only loopback endpoints are accepted by default. Remote endpoints require an
+  explicit opt-in and HTTPS.
+- The connection does not relax private-IP, DNS or scope checks for operations
+  that send traffic to a target. Local-only operations such as
+  `repeater_create` still require an active engagement and an allowed method,
+  but skip target-membership and DNS checks because nothing is sent.
+- WireFox calls only an explicit allowlist of remote tools. Remote tool names,
+  descriptions and schemas are untrusted display data and cannot change policy.
+- Proxy and WebSocket history is post-filtered against the engagement before it
+  is shown or stored. Unattributable and out-of-scope items are dropped.
+- `http_request` is intrusive and needs a human approval. Redirects are reported,
+  never followed.
+- Cookies, Authorization headers, API keys and session identifiers are redacted
+  from model-visible output, logs, audit records and evidence.
+- Scanner, Collaborator, Intruder automation, intercept control, configuration
+  editing and active-editor tools are not exposed. Burp Community does not have
+  Scanner or Collaborator, and WireFox does not claim otherwise.
+
+See [Burp Suite Community](burp-community.md) for the full operation table.
+
 ## Manual-only capabilities
 
 The catalogue includes 52 operator-only tools across exploitation, C2, credential access, pivoting, wireless, phishing, mobile instrumentation and licensed scanners. They are visible so clients get an honest inventory. Execution returns:

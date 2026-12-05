@@ -300,7 +300,7 @@ def register_tools(mcp: MCPServer) -> None:
         """List the integration catalogue with truthful readiness statuses.
 
         Filters: module (e.g. osint, dns, network, web, intel, code, cloud, dast),
-        execution (cli, api, manual), safety (passive, active, intrusive, sensitive),
+        execution (cli, api, library, mcp, manual), safety (passive, active, intrusive, sensitive),
         status (READY, NOT_INSTALLED, API_KEY_REQUIRED, ...).
         """
 
@@ -370,7 +370,7 @@ def register_tools(mcp: MCPServer) -> None:
         spec = app.registry.spec(tool)
         if spec is None:
             raise NotFoundError(f"unknown integration: {tool}")
-        return {
+        payload: dict[str, Any] = {
             "key": spec.key,
             "name": spec.name,
             "module": spec.module,
@@ -399,6 +399,11 @@ def register_tools(mcp: MCPServer) -> None:
             },
             "manual": spec.execution == "manual",
         }
+        adapter = app.registry.get(tool)
+        describe = getattr(adapter, "describe_details", None)
+        if callable(describe):
+            payload["details"] = await describe(deep=False)
+        return payload
 
     @mcp.tool(title="Run integration", annotations=EXECUTE)
     @_guard

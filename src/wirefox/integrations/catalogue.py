@@ -20,6 +20,7 @@ from wirefox.integrations.adapters.active_scan import (
     NmapAdapter,
     RustScanAdapter,
 )
+from wirefox.integrations.adapters.burp_mcp import BurpSuiteAdapter
 from wirefox.integrations.adapters.dast import ZapAdapter
 from wirefox.integrations.adapters.dns import DnsAdapter
 from wirefox.integrations.adapters.intel import (
@@ -136,13 +137,19 @@ ADAPTER_CLASSES: list[Callable[..., BaseAdapter]] = [
     NetBoxAdapter,
     # DAST
     ZapAdapter,
+    BurpSuiteAdapter,
 ]
 
 
-def build_registry(settings: Settings, runner: Any = None, http: Any = None) -> IntegrationRegistry:
+def build_registry(
+    settings: Settings,
+    runner: Any = None,
+    http: Any = None,
+    mcp_clients: Any = None,
+) -> IntegrationRegistry:
     registry = IntegrationRegistry(settings, runner=runner, http=http)
     for adapter_class in ADAPTER_CLASSES:
-        adapter = adapter_class(settings, runner=runner, http=http)
+        adapter = adapter_class(settings, runner=runner, http=http, mcp_clients=mcp_clients)
         registry.register(adapter, adapter.spec)
     for spec in manual_specs():
         registry.register(None, spec)

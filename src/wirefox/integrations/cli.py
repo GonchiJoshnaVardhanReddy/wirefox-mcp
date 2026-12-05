@@ -15,8 +15,14 @@ class CLIAdapter(BaseAdapter):
     spec: ToolSpec
     stdin_from_target = False
 
-    def __init__(self, settings: Any, runner: Any = None, http: Any = None) -> None:
-        super().__init__(settings, runner, http)
+    def __init__(
+        self,
+        settings: Any,
+        runner: Any = None,
+        http: Any = None,
+        mcp_clients: Any = None,
+    ) -> None:
+        super().__init__(settings, runner, http, mcp_clients)
         self.binary_path: str | None = shutil.which(self.spec.binary or "") if self.spec.binary else None
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:

@@ -149,6 +149,45 @@ The adapter's readiness check failed. The result includes the status and reason.
 
 The tool is intentionally manual-only. WireFox will not execute it. Present the handoff plan to the operator. This is not a bug and there is no flag to enable execution.
 
+### Burp Suite MCP is `DISABLED` or `CONFIGURATION_ERROR`
+
+- `DISABLED` is expected until you set `WIREFOX_BURP_SUITE_ENABLED=true`.
+- Install and enable the Burp MCP Server BApp, then confirm its host/port.
+- For SSE, use the root URL such as `http://127.0.0.1:9876`.
+- For Streamable HTTP, use the full endpoint including `/mcp`. WireFox never
+  appends `/mcp` automatically.
+- Remote endpoints are refused unless `WIREFOX_BURP_SUITE_ALLOW_REMOTE_ENDPOINT=true`,
+  and they must use HTTPS.
+- For the STDIO proxy, confirm `WIREFOX_BURP_SUITE_STDIO_COMMAND` exists and that
+  Java is available via `PATH` or `JAVA_HOME`.
+
+Run the deep diagnostics:
+
+```bash
+wirefox tools status burp_suite --deep
+wirefox tools describe burp_suite --deep
+```
+
+The deep check verifies connection, initialization, server info, tools, schemas
+and supported operations. It reports edition as `unknown` unless Professional-only
+tools provide reliable evidence.
+
+### Burp history is empty or items are dropped
+
+- Confirm the traffic actually passed through Burp Proxy.
+- History reads are filtered to the engagement scope. Out-of-scope and
+  unattributable items are counted in `filtered_reasons`, not returned.
+- `proxy_history_read` uses a zero-based `index` because Burp MCP has no
+  read-by-ID tool.
+- WebSocket attribution is payload-based. A message that does not contain the
+  target host is dropped.
+
+### `repeater_create` did not send the request
+
+That is correct. Burp MCP exposes no remote Repeater-send tool. `repeater_create`
+only creates a tab and reports `sent: false`. Use `http_request` with a human
+approval when you intend to send traffic.
+
 ### A CLI tool hangs or times out
 
 - The operation timeout is per `OperationSpec`/`WIREFOX_DEFAULT_TIMEOUT_SECONDS`.

@@ -1,8 +1,8 @@
 # Integrations
 
-WireFox exposes **102 catalogue entries**:
+WireFox exposes **103 catalogue entries**:
 
-- **50 executable adapters**: CLI, API or library code paths.
+- **51 executable adapters**: CLI, API, library or MCP code paths.
 - **52 manual handoffs**: visible inventory entries that are never executed.
 
 The authoritative runtime view is:
@@ -60,6 +60,7 @@ Safety and approval metadata is per operation. `vulnerability_scan` on Nmap/Nucl
 | `sonarqube` | SonarQube | code | api | template | `issue_search` | other |
 | `trivy` | Trivy | code | cli | template | `filesystem_scan`, `image_scan` | path, image |
 | `zap` | OWASP ZAP | dast | api | template | `spider`, `active_scan`, `alerts` | url, domain |
+| `burp_suite` | Burp Suite MCP | dast | mcp | template | `burp_capabilities`, `burp_health_check`, `proxy_history_search`, `proxy_history_read`, `websocket_history_search`, `http_request`, `repeater_create`, `encoding_transform` | url, domain, other |
 | `dns` | DNS Resolver | dns | library | tested | `dns_lookup`, `reverse_lookup` | domain, ip |
 | `cisa_kev` | CISA KEV | intel | api | tested | `kev_check` | other |
 | `epss` | FIRST EPSS | intel | api | tested | `epss_lookup` | other |
@@ -111,6 +112,20 @@ apt install nmap whois exploitdb
 ```
 
 Install only what you are licensed to use, and keep tools updated. WireFox does not bundle binaries.
+
+### Local MCP integration: Burp Suite
+
+`burp_suite` is the first outbound MCP integration. It connects to a local Burp
+Suite instance through PortSwigger's official Burp MCP Server BApp, discovers the
+remote tool schemas at runtime, and exposes only a fixed WireFox operation set.
+The remote endpoint is not an assessment target, and remote metadata cannot
+change WireFox policy.
+
+The adapter is disabled by default. See [Burp Suite Community](burp-community.md)
+for setup, the operation table, approval rules and the honest capability limits.
+Burp Community has no Scanner or Collaborator; those remote tools are never
+exposed. `repeater_create` creates a tab but cannot send it, because Burp MCP has
+no remote Repeater-send tool.
 
 ## Key-required integrations
 

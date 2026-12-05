@@ -88,6 +88,29 @@ Child processes receive a minimal environment (PATH, home, temp and OS essential
 
 `WIREFOX_SCOPE_REQUIRED=false` is intended only for isolated development. Do not use it against real targets.
 
+## Burp Suite MCP
+
+The local Burp integration is disabled by default. It talks to PortSwigger's
+official Burp MCP Server BApp; see [Burp Suite Community](burp-community.md).
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WIREFOX_BURP_SUITE_ENABLED` | `false` | Enable the `burp_suite` adapter |
+| `WIREFOX_BURP_SUITE_TRANSPORT` | `sse` | `sse`, `stdio` or `streamable-http` |
+| `WIREFOX_BURP_SUITE_URL` | `http://127.0.0.1:9876` | SSE root or full Streamable HTTP URL. `/mcp` is never appended automatically |
+| `WIREFOX_BURP_SUITE_STDIO_COMMAND` | empty | STDIO proxy executable, e.g. `java` |
+| `WIREFOX_BURP_SUITE_STDIO_ARGS` | empty | Shell-style arguments for the proxy |
+| `WIREFOX_BURP_SUITE_CONNECT_TIMEOUT_SECONDS` | `10` | Connect/initialize timeout |
+| `WIREFOX_BURP_SUITE_CALL_TIMEOUT_SECONDS` | `60` | Per remote-tool call timeout |
+| `WIREFOX_BURP_SUITE_MAX_OUTPUT_BYTES` | `2097152` | Remote result and artifact cap |
+| `WIREFOX_BURP_SUITE_MAX_REQUEST_BYTES` | `1048576` | Raw request/content cap |
+| `WIREFOX_BURP_SUITE_MAX_HISTORY_ITEMS` | `100` | Maximum history page size |
+| `WIREFOX_BURP_SUITE_ALLOW_REMOTE_ENDPOINT` | `false` | Allow a non-loopback endpoint; HTTPS is then required |
+
+The endpoint is a local integration endpoint, not an assessment target. Loopback
+is permitted for this connection only and does not relax private-IP blocking for
+scan targets. Burp being unavailable never blocks WireFox startup.
+
 ## API credentials
 
 Credentials are read only by the adapters that declare them. A missing required credential produces `API_KEY_REQUIRED`, not a fake success.

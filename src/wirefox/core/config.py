@@ -71,6 +71,19 @@ class Settings(BaseSettings):
     mcp_allowed_origins: str = "http://localhost:*,http://127.0.0.1:*"
     http_rate_limit_per_minute: int = Field(default=120, ge=1, le=100000)
 
+    # Burp Suite MCP (Community Edition integration endpoint)
+    burp_suite_enabled: bool = False
+    burp_suite_transport: Literal["sse", "stdio", "streamable-http"] = "sse"
+    burp_suite_url: str = "http://127.0.0.1:9876"
+    burp_suite_stdio_command: str = ""
+    burp_suite_stdio_args: str = ""
+    burp_suite_connect_timeout_seconds: int = Field(default=10, ge=1, le=120)
+    burp_suite_call_timeout_seconds: int = Field(default=60, ge=5, le=600)
+    burp_suite_max_output_bytes: int = Field(default=2 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024)
+    burp_suite_max_request_bytes: int = Field(default=1024 * 1024, ge=1024, le=16 * 1024 * 1024)
+    burp_suite_max_history_items: int = Field(default=100, ge=1, le=1000)
+    burp_suite_allow_remote_endpoint: bool = False
+
     # Execution limits
     max_concurrency: int = Field(default=4, ge=1, le=64)
     max_targets: int = Field(default=256, ge=1, le=10000)
@@ -219,6 +232,7 @@ class Settings(BaseSettings):
             "LOCALAPPDATA",
             "XDG_CONFIG_HOME",
             "XDG_CACHE_HOME",
+            "JAVA_HOME",
         }
         env = {k: v for k, v in os.environ.items() if k in keep}
         for key in self.passthrough_env_list:

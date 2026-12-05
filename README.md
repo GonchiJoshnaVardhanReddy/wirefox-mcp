@@ -44,6 +44,7 @@ Most "AI pentest" wrappers let the model decide what is in scope, approve its ow
 | Workflows | Passive recon, web assessment, web content discovery with approval pauses |
 | Reporting | Markdown and JSON reports from persisted data only |
 | Integrations | Passive CLI/API OSINT, DNS, port/service discovery, HTTP probing, web crawling, vulnerability scanning, code/container/cloud posture, vulnerability intelligence, DAST, and manual handoffs |
+| Burp Suite | Local Burp MCP Server BApp integration for scoped proxy/WebSocket history, one explicit HTTP/1.1 request, Repeater tabs and encoders. No Scanner/Collaborator claims |
 
 ## Safety model
 
@@ -152,6 +153,8 @@ All settings use the `WIREFOX_` prefix and can be provided via environment varia
 | `WIREFOX_MAX_CONCURRENCY` | `4` | Global execution concurrency |
 | `WIREFOX_DEFAULT_TIMEOUT_SECONDS` | `300` | Default per-operation timeout |
 | `WIREFOX_DISABLED_TOOLS` | empty | Comma-separated integration keys to disable |
+| `WIREFOX_BURP_SUITE_ENABLED` | `false` | Enable the local Burp Suite MCP integration |
+| `WIREFOX_BURP_SUITE_URL` | `http://127.0.0.1:9876` | Burp MCP SSE endpoint or full Streamable HTTP URL |
 
 Credential variables are documented in [docs/configuration.md](docs/configuration.md). Secrets are redacted from logs, audit records and configuration output.
 
@@ -203,6 +206,7 @@ The authoritative matrix is [docs/integrations.md](docs/integrations.md). Summar
 - Code/container/cloud: Trivy, Semgrep, Gitleaks, Prowler, kube-bench
 - Vulnerability intelligence: NVD, CISA KEV, FIRST EPSS, SearchSploit, SonarQube, Dependency-Track, NetBox
 - DAST: OWASP ZAP (spider, alerts, approved active scan)
+- Local MCP integration: Burp Suite MCP (`burp_suite`) for scoped traffic analysis, one approved HTTP/1.1 request, Repeater tabs and encoders. See [Burp Suite Community](docs/burp-community.md)
 
 **Manual handoff only** (never executed): Metasploit, Cobalt Strike, Sliver, Empire, BeEF, sqlmap, Commix, ysoserial, Mimikatz, Impacket, Responder, NetExec, BloodHound, Rubeus, Certipy, Hashcat, John, Hydra, Medusa, Kerbrute, Chisel, Ligolo-ng, sshuttle, ProxyChains, Aircrack-ng, Kismet, Reaver, Wifite, BetterCAP, TShark, GoPhish, Evilginx, MobSF, Apktool, JADX, Frida, Objection, Burp Enterprise, Nessus, Qualys, Rapid7 InsightVM, OpenVAS/Greenbone, Acunetix, Invicti, DefectDojo, Vulners, Maltego, SpiderFoot, Recon-ng, ScoutSuite, Pacu, CloudFox.
 
@@ -225,6 +229,7 @@ Tests mock subprocesses and HTTP services; they do not require external security
 - [Safety and governance](docs/safety.md)
 - [Configuration](docs/configuration.md)
 - [Integrations](docs/integrations.md)
+- [Burp Suite Community](docs/burp-community.md)
 - [Tools reference](docs/tools.md)
 - [All tool names](docs/tool-names.md)
 - [Workflows](docs/workflows.md)
@@ -240,6 +245,7 @@ Tests mock subprocesses and HTTP services; they do not require external security
 - Tool output schemas change between versions; parsers are defensive and surface parse errors instead of inventing data.
 - Neo4j is optional. When unavailable, SQL remains authoritative and graph-only views return empty results with an explanation.
 - Manual integrations require an operator. WireFox will not automate exploitation, credential access, persistence or evasion.
+- The Burp Suite MCP adapter is covered by mocked tests only. Live interoperability with a specific Burp/BApp version is unverified until you test it in your environment.
 - You remain responsible for written authorization, laws, rules of engagement and target safety.
 
 ## License

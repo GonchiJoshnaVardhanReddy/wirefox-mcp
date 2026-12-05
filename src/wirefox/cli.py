@@ -119,6 +119,14 @@ def doctor() -> None:
             for item in statuses:
                 counts[item.status.value] = counts.get(item.status.value, 0) + 1
             checks["integrations"] = {"total": len(statuses), "counts": counts}
+            burp = next((item for item in statuses if item.key == "burp_suite"), None)
+            if burp is not None:
+                checks["burp_suite"] = {
+                    "enabled": ctx.settings.burp_suite_enabled,
+                    "status": burp.status.value,
+                    "reason": burp.reason,
+                    "transport": ctx.settings.burp_suite_transport,
+                }
             checks["not_ready"] = [
                 {"key": item.key, "status": item.status.value, "reason": item.reason}
                 for item in statuses
@@ -412,6 +420,52 @@ def tools_status(
                 raise WireFoxError(f"unknown integration: {key}")
             report = await ctx.registry.status(key, deep=deep, refresh=refresh)
             return report.model_dump(mode="json")
+
+    _print(asyncio.run(run()))
+
+
+@tools_app.command("describe")
+@_guard
+def tools_describe(
+    key: str = typer.Argument(...),
+    deep: bool = typer.Option(False, "--deep"),
+) -> None:
+    """Show integration metadata, operations and adapter-specific details."""
+
+    async def run() -> dict[str, Any]:
+        async with _context() as ctx:
+            spec = ctx.registry.spec(key)
+            if spec is None:
+                raise WireFoxError(f"unknown integration: {key}")
+            adapter = ctx.registry.get(key)
+            payload: dict[str, Any] = {
+                "key": spec.key,
+                "name": spec.name,
+                "module": spec.module,
+                "description": spec.description,
+                "execution": spec.execution,
+                "safety": spec.safety.value,
+                "verification": spec.verification,
+                "target_kinds": list(spec.target_kinds),
+                "install_hint": spec.install_hint,
+                "docs_url": spec.docs_url,
+                "license": spec.license,
+                "operations": {
+                    name: {
+                        "description": operation.description,
+                        "method": operation.method,
+                        "safety": operation.safety.value,
+                        "network": operation.network,
+                        "requires_approval": operation.requires_approval,
+                        "result_types": list(operation.result_types),
+                    }
+                    for name, operation in sorted(spec.operations.items())
+                },
+            }
+            describe = getattr(adapter, "describe_details", None)
+            if callable(describe):
+                payload["details"] = await describe(deep=deep)
+            return payload
 
     _print(asyncio.run(run()))
 

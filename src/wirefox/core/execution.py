@@ -125,6 +125,14 @@ class ExecutionService:
                 metadata={"supported_operations": sorted(spec.operations)},
             )
 
+        adapter = self.registry.get(tool)
+        safe_params = redact_value(params)
+        if adapter is not None:
+            try:
+                safe_params = adapter.redact_params(params)
+            except Exception:
+                log.warning("adapter_redaction_failed", extra={"tool": tool})
+
         engagement = await self.store.get_engagement(engagement_id)
         if engagement is None:
             await self.audit.record(
@@ -132,7 +140,7 @@ class ExecutionService:
                 operation=operation,
                 engagement_id=engagement_id,
                 target=target,
-                params=params,
+                params=safe_params,
                 session_id=session_id,
                 scope_allowed=False,
                 scope_reason="engagement not found",
@@ -160,7 +168,7 @@ class ExecutionService:
             execution_mode=ToolExecutionMode(spec.safety.value),
             scope_validated=False,
             started_at=started_at,
-            params=redact_value(params),
+            params=safe_params,
             summary={},
         )
         await self.store.create_scan(scan)
@@ -206,7 +214,7 @@ class ExecutionService:
                 operation=operation,
                 engagement_id=engagement.id,
                 target=target,
-                params=params,
+                params=safe_params,
                 session_id=session_id,
                 scope_allowed=decision.allowed if decision else None,
                 scope_reason=decision.reason if decision else None,
@@ -216,7 +224,6 @@ class ExecutionService:
             return result
 
         # Manual-only integrations are never executed.
-        adapter = self.registry.get(tool)
         if spec.execution == "manual" or adapter is None:
             decision = await self.scope.validate(
                 engagement.id, target, op.method, network=op.network, resolve=False, kind_hint=kind_hint
@@ -259,7 +266,7 @@ class ExecutionService:
                 operation=operation,
                 engagement_id=engagement.id,
                 target=target,
-                params=params,
+                params=safe_params,
                 session_id=session_id,
                 scope_allowed=False,
                 scope_reason=decision.reason,
@@ -344,6 +351,7 @@ class ExecutionService:
                     decision=decision,
                     target=target,
                     params=params,
+                    safe_params=safe_params,
                     approval_id=approval_id,
                     session_id=session_id,
                     kind_hint=kind_hint,
@@ -364,6 +372,7 @@ class ExecutionService:
         decision: ScopeDecision,
         target: str,
         params: dict[str, Any],
+        safe_params: dict[str, Any],
         approval_id: str | None,
         session_id: str | None,
         kind_hint: TargetKind | None,
@@ -383,6 +392,7 @@ class ExecutionService:
             workdir=workdir,
             runner=self.runner,
             http=self.http,
+            scope=self.scope,
             session_id=session_id,
         )
         started_monotonic = asyncio.get_running_loop().time()
@@ -407,7 +417,7 @@ class ExecutionService:
                     operation=op.name,
                     engagement_id=engagement.id,
                     target=target,
-                    params=params,
+                    params=safe_params,
                     session_id=session_id,
                     scope_allowed=True,
                     scope_reason=decision.reason,
@@ -418,14 +428,14 @@ class ExecutionService:
             except (ExecutionTimeoutError, ExecutionError, ToolNotReadyError, ConfigurationError, UnsupportedOperationError) as exc:
                 return await self._failed_after_start(
                     spec=spec, op=op, scan=scan, engagement=engagement, decision=decision,
-                    target=target, params=params, approval_id=approval_id, session_id=session_id,
+                    target=target, params=safe_params, approval_id=approval_id, session_id=session_id,
                     message=str(exc), code=getattr(exc, "code", "EXECUTION_ERROR"),
                 )
             except Exception as exc:
                 log.exception("adapter_failed", extra={"tool": spec.key, "scan_id": scan.id})
                 return await self._failed_after_start(
                     spec=spec, op=op, scan=scan, engagement=engagement, decision=decision,
-                    target=target, params=params, approval_id=approval_id, session_id=session_id,
+                    target=target, params=safe_params, approval_id=approval_id, session_id=session_id,
                     message=f"unexpected adapter error: {type(exc).__name__}: {exc}",
                     code="INTERNAL_ERROR",
                 )
@@ -518,7 +528,7 @@ class ExecutionService:
                 operation=op.name,
                 engagement_id=engagement.id,
                 target=target,
-                params=params,
+                params=safe_params,
                 session_id=session_id,
                 scope_allowed=True,
                 scope_reason=decision.reason,

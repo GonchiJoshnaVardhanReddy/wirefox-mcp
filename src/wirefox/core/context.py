@@ -26,6 +26,7 @@ class ExecutionContext:
     workdir: Path
     runner: Any
     http: Any
+    scope: Any = None
     session_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 

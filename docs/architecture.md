@@ -23,13 +23,14 @@ server/context.py ── lifespan builds one AppContext
         │
         ├── SqlAlchemyStore        SQLite or PostgreSQL
         ├── GraphService           optional Neo4j mirror
-        ├── IntegrationRegistry    102 catalogue entries, 50 executable adapters
+        ├── IntegrationRegistry    103 catalogue entries, 51 executable adapters
         ├── ScopeEngine            engagement, target, method and DNS checks
         ├── ApprovalService        fingerprint-bound human approvals
         ├── EvidenceStore          SHA-256 evidence on disk
         ├── AuditService           append-only audit records
         ├── ProcessManager         argv-only subprocess execution
         ├── HttpClient             bounded HTTP with retries
+        ├── McpClientManager       outbound MCP sessions for local integration endpoints
         ├── ExecutionService       the governance pipeline
         ├── WorkflowService        background workflows with approval pauses
         └── ReportService          Markdown/JSON reports from persisted data
@@ -42,7 +43,8 @@ The lifespan constructs components in dependency order and tears them down in re
 | Path | Responsibility |
 | --- | --- |
 | `src/wirefox/core/` | Config, errors, validation, scope, approvals, execution, evidence, audit, normalization, workflows, reports, rate limits, process/HTTP clients |
-| `src/wirefox/integrations/` | Adapter base types, registry catalogue, CLI/API/library adapters and manual handoff entries |
+| `src/wirefox/integrations/` | Adapter base types, registry catalogue, CLI/API/library/MCP adapters and manual handoff entries |
+| `src/wirefox/mcp_clients/` | Outbound MCP client lifecycle: official SDK transports (SSE, STDIO, Streamable HTTP), discovery, timeouts and reconnect |
 | `src/wirefox/storage/` | SQLAlchemy schema/store and Neo4j graph service |
 | `src/wirefox/schemas/` | Pydantic models for common results, assets, scopes, workflows |
 | `src/wirefox/server/` | MCP tool/resource/prompt registration, lifespan context, HTTP transport |
@@ -61,8 +63,8 @@ The lifespan constructs components in dependency order and tears them down in re
 5. Check domain, IP range and exclusion rules. For active/intrusive network operations, resolve DNS and re-check every resolved address (including private/reserved ranges).
 6. If the operation is intrusive or sensitive, require an approval ID. Verify the approval fingerprint against engagement, tool, operation, target and canonical parameters; verify status, expiry and single use. Consume it before execution.
 7. Acquire the global concurrency semaphore and a token-bucket rate limit.
-8. Run the adapter with a timeout and output caps. CLI adapters use argument arrays, never a shell.
-9. Persist a scan record, normalized results, findings, assets/relations, evidence and an audit record.
+8. Run the adapter with a timeout and output caps. CLI adapters use argument arrays, never a shell. MCP adapters call only an explicit allowlist of remote tools through the official SDK client; remote schemas are untrusted data.
+9. Persist a scan record, normalized results, findings, assets/relations, evidence and an audit record. Scan and audit parameters pass through the adapter's `redact_params` view.
 10. Mirror assets/relations to Neo4j if enabled. Graph failures are logged and do not invalidate SQL results.
 
 Failures before execution return a normalized failure result with an error code and no fabricated evidence. Failures inside an adapter return the adapter's errors and any output that was actually collected.

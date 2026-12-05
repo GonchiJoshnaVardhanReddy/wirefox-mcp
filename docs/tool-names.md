@@ -3,20 +3,27 @@
 Complete inventory generated directly from the WireFox registry and MCP server.
 Use this file when you need the exact key or operation name; do not guess them.
 
+Regenerate with:
+
+```bash
+python scripts/generate_tool_names.py
+```
+
 ## Counts
 
 | Category | Count |
 | --- | ---: |
 | MCP tools exposed to the client | **40** |
-| Integration entries | **102** |
-| — Executable integrations | 50 |
+| Integration entries | **103** |
+| — Executable integrations | 51 |
 | — Manual handoff integrations | 52 |
-| Operations across all integrations | **114** |
-| — Executable operations | 62 |
+| Operations across all integrations | **122** |
+| — Executable operations | 70 |
 | — Manual operations | 52 |
 | CLI integrations | 28 |
 | API integrations | 21 |
 | Library integrations | 1 |
+| MCP integrations | 1 |
 | Manual integrations | 52 |
 
 ## MCP tools
@@ -29,7 +36,7 @@ These are the **40** tools the MCP client can call. Approval decisions are not t
 | 2 | `health_check` | Check database, graph, emergency-stop state and integration readiness. |
 | 3 | `governance_status` | Show the active governance controls without changing them. |
 | 4 | `credentials_status` | Report which credential names are configured. Values are never returned. |
-| 5 | `integrations_list` | List the integration catalogue with truthful readiness statuses. Filters: module (e.g. osint, dns, network, web, intel, code, cloud, dast), execution (cli, api, manual), safety (passive, active, intrusive, sensitive), status (READY, NOT_INSTALLED, API_KEY_REQUIRED, ...). |
+| 5 | `integrations_list` | List the integration catalogue with truthful readiness statuses. Filters: module (e.g. osint, dns, network, web, intel, code, cloud, dast), execution (cli, api, library, mcp, manual), safety (passive, active, intrusive, sensitive), status (READY, NOT_INSTALLED, API_KEY_REQUIRED, ...). |
 | 6 | `integration_status` | Return readiness for one integration, including the exact reason. |
 | 7 | `integration_describe` | Describe an integration's operations, safety classes and approval requirements. |
 | 8 | `run_integration` | Execute one integration operation inside authorized engagement scope. The pipeline validates scope, enforces approval for intrusive/sensitive operations, applies timeouts and rate limits, stores hash-verified evidence, normalizes results and writes an audit record. Manual-only integrations return an honest handoff failure instead of running. |
@@ -68,7 +75,7 @@ These are the **40** tools the MCP client can call. Approval decisions are not t
 
 ## Integration catalogue
 
-All **102** integration keys, grouped by module. `manual` means the tool is listed for inventory but is never executed.
+All **103** integration keys, grouped by module. `manual` means the tool is listed for inventory but is never executed.
 
 ### `active_recon`
 
@@ -129,6 +136,7 @@ All **102** integration keys, grouped by module. `manual` means the tool is list
 | --- | --- | --- | --- | --- |
 | `acunetix` | Acunetix | manual | manual | `dast_scan` |
 | `burp_enterprise` | Burp Suite Enterprise | manual | manual | `dast_scan` |
+| `burp_suite` | Burp Suite MCP | mcp | template | `burp_capabilities`, `burp_health_check`, `proxy_history_search`, `proxy_history_read`, `websocket_history_search`, `http_request`, `repeater_create`, `encoding_transform` |
 | `invicti` | Invicti | manual | manual | `dast_scan` |
 | `nessus` | Tenable Nessus | manual | manual | `vuln_scan` |
 | `openvas` | OpenVAS / Greenbone | manual | manual | `vuln_scan` |
@@ -284,100 +292,101 @@ All **102** integration keys, grouped by module. `manual` means the tool is list
 | 6 | BetterCAP | `bettercap` | manual |
 | 7 | BloodHound | `bloodhound` | manual |
 | 8 | Burp Suite Enterprise | `burp_enterprise` | manual |
-| 9 | Censys | `censys` | api |
-| 10 | Certipy | `certipy` | manual |
-| 11 | Chisel | `chisel` | manual |
-| 12 | CISA KEV | `cisa_kev` | api |
-| 13 | CloudFox | `cloudfox` | manual |
-| 14 | Cobalt Strike | `cobalt_strike` | manual |
-| 15 | Commix | `commix` | manual |
-| 16 | Common Crawl | `commoncrawl` | api |
-| 17 | crt.sh | `crtsh` | api |
-| 18 | DefectDojo | `defectdojo` | manual |
-| 19 | Dependency-Track | `dependency_track` | api |
-| 20 | DNS Resolver | `dns` | library |
-| 21 | dnsx | `dnsx` | cli |
-| 22 | Evilginx | `evilginx` | manual |
-| 23 | ffuf | `ffuf` | cli |
-| 24 | FIRST EPSS | `epss` | api |
-| 25 | FOFA | `fofa` | api |
-| 26 | Frida | `frida` | manual |
-| 27 | gau | `gau` | cli |
-| 28 | GitHub Code Search | `github` | api |
-| 29 | Gitleaks | `gitleaks` | cli |
-| 30 | GoPhish | `gophish` | manual |
-| 31 | GreyNoise | `greynoise` | api |
-| 32 | Hashcat | `hashcat` | manual |
-| 33 | Have I Been Pwned | `hibp` | api |
-| 34 | httpx | `httpx` | cli |
-| 35 | Hydra | `hydra` | manual |
-| 36 | Impacket | `impacket` | manual |
-| 37 | Invicti | `invicti` | manual |
-| 38 | JADX | `jadx` | manual |
-| 39 | John the Ripper | `john` | manual |
-| 40 | Katana | `katana` | cli |
-| 41 | Kerbrute | `kerbrute` | manual |
-| 42 | Kismet | `kismet` | manual |
-| 43 | kube-bench | `kube_bench` | cli |
-| 44 | Ligolo-ng | `ligolo_ng` | manual |
-| 45 | Maigret | `maigret` | cli |
-| 46 | Maltego | `maltego` | manual |
-| 47 | Masscan | `masscan` | cli |
-| 48 | Medusa | `medusa` | manual |
-| 49 | Metasploit Framework | `metasploit` | manual |
-| 50 | Mimikatz | `mimikatz` | manual |
-| 51 | MobSF | `mobsf` | manual |
-| 52 | Naabu | `naabu` | cli |
-| 53 | NetBox | `netbox` | api |
-| 54 | NetExec | `netexec` | manual |
-| 55 | Nikto | `nikto` | cli |
-| 56 | NIST NVD | `nvd` | api |
-| 57 | Nmap | `nmap` | cli |
-| 58 | Nuclei | `nuclei` | cli |
-| 59 | Objection | `objection` | manual |
-| 60 | OpenVAS / Greenbone | `openvas` | manual |
-| 61 | OWASP Amass | `amass` | cli |
-| 62 | OWASP ZAP | `zap` | api |
-| 63 | Pacu | `pacu` | manual |
-| 64 | PowerShell Empire | `empire` | manual |
-| 65 | Prowler | `prowler` | cli |
-| 66 | ProxyChains | `proxychains` | manual |
-| 67 | Qualys VMDR | `qualys` | manual |
-| 68 | Rapid7 InsightVM | `rapid7_insightvm` | manual |
-| 69 | Reaver | `reaver` | manual |
-| 70 | Recon-ng | `recon_ng` | manual |
-| 71 | Responder | `responder` | manual |
-| 72 | Rubeus | `rubeus` | manual |
-| 73 | RustScan | `rustscan` | cli |
-| 74 | ScoutSuite | `scoutsuite` | manual |
-| 75 | SearchSploit | `searchsploit` | cli |
-| 76 | SecurityTrails | `securitytrails` | api |
-| 77 | Semgrep | `semgrep` | cli |
-| 78 | Sherlock | `sherlock` | cli |
-| 79 | Shodan | `shodan` | api |
-| 80 | Sliver | `sliver` | manual |
-| 81 | SonarQube | `sonarqube` | api |
-| 82 | SpiderFoot | `spiderfoot` | manual |
-| 83 | sqlmap | `sqlmap` | manual |
-| 84 | sshuttle | `sshuttle` | manual |
-| 85 | Subfinder | `subfinder` | cli |
-| 86 | Tenable Nessus | `nessus` | manual |
-| 87 | testssl.sh | `testssl` | cli |
-| 88 | theHarvester | `theharvester` | cli |
-| 89 | Trivy | `trivy` | cli |
-| 90 | TShark | `tshark` | manual |
-| 91 | URLScan.io | `urlscan` | api |
-| 92 | VirusTotal | `virustotal` | api |
-| 93 | Vulners | `vulners` | manual |
-| 94 | Wafw00f | `wafw00f` | cli |
-| 95 | Wayback Machine CDX | `wayback` | api |
-| 96 | waybackurls | `waybackurls` | cli |
-| 97 | WhatWeb | `whatweb` | cli |
-| 98 | WHOIS | `whois` | cli |
-| 99 | Wifite | `wifite` | manual |
-| 100 | WPScan | `wpscan` | cli |
-| 101 | ysoserial | `ysoserial` | manual |
-| 102 | ZoomEye | `zoomeye` | api |
+| 9 | Burp Suite MCP | `burp_suite` | mcp |
+| 10 | Censys | `censys` | api |
+| 11 | Certipy | `certipy` | manual |
+| 12 | Chisel | `chisel` | manual |
+| 13 | CISA KEV | `cisa_kev` | api |
+| 14 | CloudFox | `cloudfox` | manual |
+| 15 | Cobalt Strike | `cobalt_strike` | manual |
+| 16 | Commix | `commix` | manual |
+| 17 | Common Crawl | `commoncrawl` | api |
+| 18 | crt.sh | `crtsh` | api |
+| 19 | DefectDojo | `defectdojo` | manual |
+| 20 | Dependency-Track | `dependency_track` | api |
+| 21 | DNS Resolver | `dns` | library |
+| 22 | dnsx | `dnsx` | cli |
+| 23 | Evilginx | `evilginx` | manual |
+| 24 | ffuf | `ffuf` | cli |
+| 25 | FIRST EPSS | `epss` | api |
+| 26 | FOFA | `fofa` | api |
+| 27 | Frida | `frida` | manual |
+| 28 | gau | `gau` | cli |
+| 29 | GitHub Code Search | `github` | api |
+| 30 | Gitleaks | `gitleaks` | cli |
+| 31 | GoPhish | `gophish` | manual |
+| 32 | GreyNoise | `greynoise` | api |
+| 33 | Hashcat | `hashcat` | manual |
+| 34 | Have I Been Pwned | `hibp` | api |
+| 35 | httpx | `httpx` | cli |
+| 36 | Hydra | `hydra` | manual |
+| 37 | Impacket | `impacket` | manual |
+| 38 | Invicti | `invicti` | manual |
+| 39 | JADX | `jadx` | manual |
+| 40 | John the Ripper | `john` | manual |
+| 41 | Katana | `katana` | cli |
+| 42 | Kerbrute | `kerbrute` | manual |
+| 43 | Kismet | `kismet` | manual |
+| 44 | kube-bench | `kube_bench` | cli |
+| 45 | Ligolo-ng | `ligolo_ng` | manual |
+| 46 | Maigret | `maigret` | cli |
+| 47 | Maltego | `maltego` | manual |
+| 48 | Masscan | `masscan` | cli |
+| 49 | Medusa | `medusa` | manual |
+| 50 | Metasploit Framework | `metasploit` | manual |
+| 51 | Mimikatz | `mimikatz` | manual |
+| 52 | MobSF | `mobsf` | manual |
+| 53 | Naabu | `naabu` | cli |
+| 54 | NetBox | `netbox` | api |
+| 55 | NetExec | `netexec` | manual |
+| 56 | Nikto | `nikto` | cli |
+| 57 | NIST NVD | `nvd` | api |
+| 58 | Nmap | `nmap` | cli |
+| 59 | Nuclei | `nuclei` | cli |
+| 60 | Objection | `objection` | manual |
+| 61 | OpenVAS / Greenbone | `openvas` | manual |
+| 62 | OWASP Amass | `amass` | cli |
+| 63 | OWASP ZAP | `zap` | api |
+| 64 | Pacu | `pacu` | manual |
+| 65 | PowerShell Empire | `empire` | manual |
+| 66 | Prowler | `prowler` | cli |
+| 67 | ProxyChains | `proxychains` | manual |
+| 68 | Qualys VMDR | `qualys` | manual |
+| 69 | Rapid7 InsightVM | `rapid7_insightvm` | manual |
+| 70 | Reaver | `reaver` | manual |
+| 71 | Recon-ng | `recon_ng` | manual |
+| 72 | Responder | `responder` | manual |
+| 73 | Rubeus | `rubeus` | manual |
+| 74 | RustScan | `rustscan` | cli |
+| 75 | ScoutSuite | `scoutsuite` | manual |
+| 76 | SearchSploit | `searchsploit` | cli |
+| 77 | SecurityTrails | `securitytrails` | api |
+| 78 | Semgrep | `semgrep` | cli |
+| 79 | Sherlock | `sherlock` | cli |
+| 80 | Shodan | `shodan` | api |
+| 81 | Sliver | `sliver` | manual |
+| 82 | SonarQube | `sonarqube` | api |
+| 83 | SpiderFoot | `spiderfoot` | manual |
+| 84 | sqlmap | `sqlmap` | manual |
+| 85 | sshuttle | `sshuttle` | manual |
+| 86 | Subfinder | `subfinder` | cli |
+| 87 | Tenable Nessus | `nessus` | manual |
+| 88 | testssl.sh | `testssl` | cli |
+| 89 | theHarvester | `theharvester` | cli |
+| 90 | Trivy | `trivy` | cli |
+| 91 | TShark | `tshark` | manual |
+| 92 | URLScan.io | `urlscan` | api |
+| 93 | VirusTotal | `virustotal` | api |
+| 94 | Vulners | `vulners` | manual |
+| 95 | Wafw00f | `wafw00f` | cli |
+| 96 | Wayback Machine CDX | `wayback` | api |
+| 97 | waybackurls | `waybackurls` | cli |
+| 98 | WhatWeb | `whatweb` | cli |
+| 99 | WHOIS | `whois` | cli |
+| 100 | Wifite | `wifite` | manual |
+| 101 | WPScan | `wpscan` | cli |
+| 102 | ysoserial | `ysoserial` | manual |
+| 103 | ZoomEye | `zoomeye` | api |
 
 ## Operation names
 
@@ -506,6 +515,17 @@ Every operation is scoped to its integration. Use the integration key plus the o
 ### `burp_enterprise` — Burp Suite Enterprise
 
 - `dast_scan` — intrusive, requires approval; targets: domain, url, ip, cidr
+
+### `burp_suite` — Burp Suite MCP
+
+- `burp_capabilities` — passive; targets: other
+- `burp_health_check` — passive; targets: other
+- `proxy_history_search` — passive; targets: other
+- `proxy_history_read` — passive; targets: other
+- `websocket_history_search` — passive; targets: url, domain
+- `http_request` — intrusive, requires approval; targets: url
+- `repeater_create` — active; targets: url
+- `encoding_transform` — passive; targets: other
 
 ### `invicti` — Invicti
 

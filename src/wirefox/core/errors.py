@@ -45,6 +45,14 @@ class ExecutionTimeoutError(ExecutionError):
     code = "EXECUTION_TIMEOUT"
 
 
+class McpClientError(ExecutionError):
+    code = "MCP_CLIENT_ERROR"
+
+
+class McpTimeoutError(ExecutionTimeoutError):
+    code = "MCP_TIMEOUT"
+
+
 class InputValidationError(WireFoxError):
     code = "INPUT_VALIDATION_ERROR"
 

@@ -99,7 +99,9 @@ class IntegrationRegistry:
                 return self._report(spec, ToolState.HEALTH_CHECK_FAILED, reason, binary_path=binary_path, version=version)
             return self._report(spec, ToolState.READY, reason, binary_path=binary_path, version=version)
 
-        # API and library adapters
+        # API, library and MCP adapters
+        if spec.execution == "mcp" and not getattr(adapter, "enabled", True):
+            return self._report(spec, ToolState.DISABLED, "disabled by WIREFOX configuration")
         try:
             config_errors = await adapter.validate_configuration()
         except Exception as exc:

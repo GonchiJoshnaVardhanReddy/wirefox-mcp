@@ -38,11 +38,28 @@ wirefox engagement create --org "Example Corp" --domain example.com --days 14
 
 | Tool | Parameters | Purpose |
 | --- | --- | --- |
-| `integrations_list` | `module`, `execution`, `safety`, `status`, `deep=false`, `refresh=false` | Filter the 102-entry catalogue |
+| `integrations_list` | `module`, `execution`, `safety`, `status`, `deep=false`, `refresh=false` | Filter the 103-entry catalogue |
 | `integration_status` | `tool`, `deep=false`, `refresh=false` | Readiness, reason, credentials and verification level |
-| `integration_describe` | `tool` | Operations, target kinds, methods, safety and approval requirements |
+| `integration_describe` | `tool` | Operations, target kinds, methods, safety and approval requirements. MCP adapters also include adapter-specific details |
 
 Status values: `READY`, `NOT_INSTALLED`, `MISSING_DEPENDENCY`, `API_KEY_REQUIRED`, `CONFIGURATION_ERROR`, `DISABLED`, `UNSUPPORTED`, `HEALTH_CHECK_FAILED`.
+
+### Burp Suite MCP operations
+
+`burp_suite` is invoked through `run_integration` like any other integration:
+
+| Operation | Target | Approval | Purpose |
+| --- | --- | --- | --- |
+| `burp_capabilities` | `other` | no | Connect, discover remote tools/schemas and report supported WireFox operations |
+| `burp_health_check` | `other` | no | Deep enablement/endpoint/connection/tool/schema/capability check |
+| `proxy_history_search` | `other` | no | Page through Burp proxy history, filtered to engagement scope |
+| `proxy_history_read` | `other` | no | Read one history item by zero-based `index` |
+| `websocket_history_search` | url/domain | no | Search WebSocket history attributable to an in-scope target |
+| `http_request` | url | **yes** | Send one validated HTTP/1.1 request; redirects are not followed |
+| `repeater_create` | url | no | Create a Repeater tab; never sends the request |
+| `encoding_transform` | `other` | no | URL/Base64 encode or decode bounded content |
+
+See [Burp Suite Community](burp-community.md) for parameters, redaction and capability limits.
 
 ## Execution and approvals
 

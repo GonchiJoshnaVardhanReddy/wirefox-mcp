@@ -13,8 +13,15 @@ _SENSITIVE_KEY = re.compile(
 
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(authorization\s*[:=]\s*bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:proxy-)?authorization\s*[:=]\s*)(?:basic|bearer|digest|negotiate|ntlm)?\s*[^\r\n]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)(cookie\s*[:=]\s*)[^\r\n]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(set-cookie\s*[:=]\s*)[^\r\n]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:x-)?(?:api[_-]?key|auth[_-]?token|csrf[_-]?token|session[_-]?id)\s*[:=]\s*)[^\r\n,;]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:x-amz-security-token|x-goog-api-key|x-api-token)\s*[:=]\s*)[^\r\n]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:phpsessid|jsessionid|asp\.net_sessionid)\s*[:=]\s*)[^;\r\n,]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[:=]\s*)[^\s,;'\"]+"), r"\1[REDACTED]"),
+    (re.compile(r'(?i)("(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|session(?:id)?|access[_-]?token|refresh[_-]?token|id[_-]?token)"\s*:\s*)"(?:[^"\\]|\\.)*"'), r'\1"[REDACTED]"'),
+    (re.compile(r"(?i)([?&](?:password|passwd|secret|token|api[_-]?key|session(?:id)?|access[_-]?token|refresh[_-]?token)=)[^&\s#]+"), r"\1[REDACTED]"),
     (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
     (re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"), "[REDACTED_SLACK_TOKEN]"),

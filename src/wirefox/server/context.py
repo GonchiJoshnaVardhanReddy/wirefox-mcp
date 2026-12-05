@@ -21,6 +21,7 @@ from wirefox.core.scope import ScopeEngine
 from wirefox.core.workflows import WorkflowService
 from wirefox.integrations.catalogue import build_registry
 from wirefox.integrations.http import HttpClient
+from wirefox.mcp_clients import McpClientManager
 from wirefox.storage.db import SqlAlchemyStore
 from wirefox.storage.graph import GraphService
 from wirefox.utils.logging import get_logger
@@ -44,6 +45,7 @@ class AppContext:
     graph: GraphService
     runner: ProcessManager
     http: HttpClient
+    mcp_clients: McpClientManager
     execution: ExecutionService
     workflows: WorkflowService
     reports: ReportService
@@ -62,6 +64,10 @@ class AppContext:
             await self.registry.close()
         except Exception:  # pragma: no cover
             log.exception("registry_shutdown_failed")
+        try:
+            await self.mcp_clients.close()
+        except Exception:  # pragma: no cover
+            log.exception("mcp_client_shutdown_failed")
         try:
             await self.http.close()
         except Exception:  # pragma: no cover
@@ -93,8 +99,9 @@ async def create_app_context(settings: Settings) -> AppContext:
     runner = ProcessManager(settings)
     http = HttpClient(settings)
     await http.start()
+    mcp_clients = McpClientManager()
 
-    registry = build_registry(settings, runner=runner, http=http)
+    registry = build_registry(settings, runner=runner, http=http, mcp_clients=mcp_clients)
     await registry.initialize()
 
     scope = ScopeEngine(settings, store)
@@ -128,6 +135,7 @@ async def create_app_context(settings: Settings) -> AppContext:
         graph=graph,
         runner=runner,
         http=http,
+        mcp_clients=mcp_clients,
         execution=execution,
         workflows=workflows,
         reports=reports,

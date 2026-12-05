@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from wirefox.core.config import Settings
 from wirefox.core.errors import UnsupportedOperationError
+from wirefox.core.sanitization import redact_value
 from wirefox.schemas.common import Finding, ResultItem, SafetyClass, ToolStatusReport
 
 
@@ -33,7 +34,7 @@ class ToolSpec:
     name: str
     module: str
     description: str
-    execution: Literal["cli", "api", "library", "manual"]
+    execution: Literal["cli", "api", "library", "manual", "mcp"]
     safety: SafetyClass
     operations: dict[str, OperationSpec]
     binary: str | None = None
@@ -91,10 +92,33 @@ class BaseAdapter(ABC):
 
     spec: ToolSpec
 
-    def __init__(self, settings: Settings, runner: Any = None, http: Any = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        runner: Any = None,
+        http: Any = None,
+        mcp_clients: Any = None,
+    ) -> None:
         self.settings = settings
         self.runner = runner
         self.http = http
+        self.mcp_clients = mcp_clients
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the adapter is enabled by configuration. MCP adapters override this."""
+
+        return True
+
+    def redact_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Return an audit/scan-safe view of execution parameters.
+
+        The execution pipeline keeps the original parameters for approval
+        fingerprinting and passes this redacted view to the scan record and
+        audit trail. Adapters that handle raw protocol data must override it.
+        """
+
+        return redact_value(params)
 
     async def initialize(self) -> None:
         return None
