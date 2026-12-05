@@ -77,14 +77,23 @@ class IntegrationRegistry:
         adapter = self._adapters.get(spec.key)
         if spec.key in self.settings.disabled_tool_list:
             return self._report(spec, ToolState.DISABLED, "disabled by WIREFOX configuration")
-        if spec.execution == "manual" or adapter is None:
+        if spec.execution == "manual":
+            return self._report(
+                spec,
+                ToolState.MANUAL,
+                "manual operator handoff only; no autonomous wrapper is implemented",
+                implementation_stage="registered",
+            )
+        if adapter is None or spec.verification == "unimplemented":
             return self._report(
                 spec,
                 ToolState.UNSUPPORTED,
-                "manual operator handoff only; no autonomous wrapper is implemented",
+                "integration capability is registered but has no executable adapter",
+                implementation_stage="registered",
             )
         if spec.execution == "cli":
-            binary_path = shutil.which(spec.binary or "")
+            resolver = getattr(adapter, "resolve_binary", None)
+            binary_path = resolver() if callable(resolver) else shutil.which(spec.binary or "")
             if not binary_path:
                 return self._report(
                     spec,
@@ -119,6 +128,11 @@ class IntegrationRegistry:
         return self._report(spec, ToolState.READY, reason, version=version)
 
     def _report(self, spec: ToolSpec, state: ToolState, reason: str, **kwargs: Any) -> ToolStatusReport:
+        health_command = (
+            " ".join([spec.binary, *spec.version_args])
+            if spec.binary and spec.version_args
+            else None
+        )
         return ToolStatusReport(
             key=spec.key,
             name=spec.name,
@@ -132,6 +146,10 @@ class IntegrationRegistry:
             docs_url=spec.docs_url,
             license=spec.license,
             verification=spec.verification,
+            os_support=spec.os_support,
+            required_runtime=spec.required_runtime,
+            health_command=health_command,
+            known_limitations=spec.known_limitations,
             **kwargs,
         )
 

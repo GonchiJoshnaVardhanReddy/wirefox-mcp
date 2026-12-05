@@ -49,9 +49,9 @@ The suite is offline. It mocks subprocess execution, HTTP calls and external ser
 ## Adding an adapter
 
 1. Choose a base class in `src/wirefox/integrations/adapters/`:
-   - `CLIAdapter` for argv-based tools.
-   - `HttpAdapter` for JSON APIs.
-   - `BaseAdapter` for library code such as DNS.
+   - `CLIAdapter` for argv-based tools (or `MultiStepCLIAdapter` for multi-step CLI flows such as CodeQL).
+   - `HttpAdapter` for REST/JSON APIs.
+   - `BaseAdapter` for library code or outbound MCP adapters (`McpClientManager`).
 2. Create a `ToolSpec` with:
    - `key`, `name`, `module`, `description`
    - `execution` (`cli`, `api`, `library` or `manual`)
@@ -68,7 +68,7 @@ The suite is offline. It mocks subprocess execution, HTTP calls and external ser
 
 ### Target kinds
 
-Valid kinds: `domain`, `url`, `ip`, `cidr`, `path`, `image`, `account`, `email`, `username`, `other`.
+Valid kinds: `domain`, `url`, `ip`, `cidr`, `path`, `image`, `repository`, `package`, `cluster`, `device`, `interface`, `pcap`, `ad_domain`, `cloud_tenant`, `cloud_resource`, `account`, `email`, `username`, `other`. (`device` and `interface` always require mandatory exact `authorized_targets` entries regardless of global settings.)
 
 Operation target kinds default to the tool's. `ToolSpec.__post_init__` propagates narrower tool kinds to operations that still use the default. A test asserts every operation's kinds are a subset of its tool's kinds. Be conservative: declaring `url` for a tool that only accepts a domain is a scope-validation bug waiting to happen.
 

@@ -79,6 +79,7 @@ Read the `details`/reason. Common causes:
 - The method is denied or not in the allow-list.
 - DNS resolution produced an address outside scope.
 - The target format does not match the operation's target kinds (for example, passing an email to a domain-only operation).
+- Live network interface captures (`interface:<name>`) or Android device inspections (`device:<serial>`) were attempted without an exact explicit `--authorize` entry on the engagement. Wildcards and inferred domain/CIDR authorizations are always rejected for `interface` and `device`.
 
 Run `scope_check` before executing to see the decision without side effects.
 
@@ -139,7 +140,12 @@ Usually a self-hosted URL or credential pair is missing or invalid:
 - SonarQube requires URL and token.
 - Dependency-Track requires URL and key.
 - NetBox requires URL and token.
-- Self-hosted URLs must use HTTPS unless they are localhost.
+- Wappalyzer API requires `WIREFOX_WAPPALYZER_API_KEY`.
+- Packet Storm reports `API_KEY_REQUIRED` unless `WIREFOX_PACKETSTORM_API_KEY` is configured.
+- Faraday and Dradis require their respective URL and API token.
+- Cartography requires `WIREFOX_NEO4J_URI` (it reuses WireFox's Neo4j backend).
+- Caido MCP is disabled (`DISABLED`) until `WIREFOX_CAIDO_MCP_ENABLED=true` (see [Caido MCP](caido-mcp.md)).
+- Self-hosted URLs must use HTTPS unless they are localhost. This prevents accidentally sending tokens over plaintext.
 
 ### `TOOL_NOT_READY`
 

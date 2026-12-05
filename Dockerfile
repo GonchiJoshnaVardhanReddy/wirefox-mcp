@@ -31,7 +31,7 @@ EXPOSE 8765
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD ["wirefox", "version"]
+    CMD ["wirefox", "doctor"]
 
 ENTRYPOINT ["wirefox"]
 CMD ["serve", "--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8765"]

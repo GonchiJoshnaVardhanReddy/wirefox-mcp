@@ -58,7 +58,20 @@ class ToolExecutionMode(StrEnum):
     MANUAL = "manual"
 
 
+VerificationLevel = Literal[
+    "tested",
+    "fixture_tested",
+    "live_tested",
+    "verified_interop",
+    "template",
+    "manual",
+    "unimplemented",
+]
+
+
 class ToolState(StrEnum):
+    REGISTERED = "REGISTERED"
+    IMPLEMENTED = "IMPLEMENTED"
     READY = "READY"
     NOT_INSTALLED = "NOT_INSTALLED"
     MISSING_DEPENDENCY = "MISSING_DEPENDENCY"
@@ -66,6 +79,7 @@ class ToolState(StrEnum):
     CONFIGURATION_ERROR = "CONFIGURATION_ERROR"
     DISABLED = "DISABLED"
     UNSUPPORTED = "UNSUPPORTED"
+    MANUAL = "MANUAL"
     HEALTH_CHECK_FAILED = "HEALTH_CHECK_FAILED"
 
 
@@ -164,7 +178,12 @@ class ToolStatusReport(BaseModel):
     install_hint: str | None = None
     docs_url: str | None = None
     license: str | None = None
-    verification: Literal["tested", "template", "manual", "unimplemented"] = "template"
+    verification: VerificationLevel = "template"
+    implementation_stage: Literal["registered", "implemented"] = "implemented"
+    os_support: tuple[str, ...] = ()
+    required_runtime: str | None = None
+    health_command: str | None = None
+    known_limitations: str | None = None
     last_checked: datetime = Field(default_factory=utcnow)
 
 

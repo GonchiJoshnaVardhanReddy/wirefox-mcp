@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import base64
+import re
+from typing import Any
+from urllib.parse import quote, urlsplit
 
 from wirefox.core.context import ExecutionContext
-from wirefox.core.permissions import PASSIVE_OSINT
+from wirefox.core.errors import ConfigurationError, InputValidationError
+from wirefox.core.permissions import EXPLOIT_INTEL, PASSIVE_OSINT
 from wirefox.integrations.adapters._util import (
+    bounded_int,
+    is_candidate_host_in_scope,
     parse_datetime,
     parse_json_document,
     parse_json_lines,
+    safe_float,
     safe_int,
     unique_strings,
+    validate_service_url,
 )
 from wirefox.integrations.base import AdapterOutput, OperationSpec, ToolSpec
 from wirefox.integrations.cli import HttpAdapter
@@ -61,7 +69,9 @@ class CrtShAdapter(HttpAdapter):
             if not isinstance(record, dict):
                 continue
             names = [name.strip().lower().lstrip("*.") for name in str(record.get("name_value", "")).splitlines()]
-            names = unique_strings(name for name in names if name)
+            names = unique_strings(
+                name for name in names if name and is_candidate_host_in_scope(name, ctx.engagement)
+            )
             for name in names:
                 if name not in seen:
                     seen.add(name)
@@ -160,16 +170,22 @@ class ShodanAdapter(HttpAdapter):
         domain = str(payload.get("domain") or ctx.normalized_target)
         for subdomain in payload.get("subdomains") or []:
             name = str(subdomain).strip().lower()
+            fqdn = name if "." in name else f"{name}.{domain}"
+            if not is_candidate_host_in_scope(fqdn, ctx.engagement):
+                continue
             items.append(
                 ctx.item(
                     "subdomain",
-                    name if "." in name else f"{name}.{domain}",
+                    fqdn,
                     "shodan",
                     attributes={"tags": payload.get("tags")},
                 )
             )
         for record in payload.get("data") or []:
             if not isinstance(record, dict) or not record.get("value"):
+                continue
+            rec_host = str(record.get("name") or domain)
+            if not is_candidate_host_in_scope(rec_host if "." in rec_host else f"{rec_host}.{domain}", ctx.engagement):
                 continue
             items.append(
                 ctx.item(
@@ -178,7 +194,7 @@ class ShodanAdapter(HttpAdapter):
                     "shodan",
                     attributes={
                         "record_type": record.get("type"),
-                        "name": record.get("name") or domain,
+                        "name": rec_host,
                         "ttl": record.get("ttl"),
                     },
                 )
@@ -200,7 +216,9 @@ class ShodanAdapter(HttpAdapter):
         host = str(payload.get("ip_str") or ctx.normalized_target)
         items = [ctx.item("ip", host, "shodan", attributes={"org": payload.get("org"), "isp": payload.get("isp")})]
         for hostname in payload.get("hostnames") or []:
-            items.append(ctx.item("subdomain", str(hostname).lower(), "shodan"))
+            clean_host = str(hostname).strip().lower()
+            if is_candidate_host_in_scope(clean_host, ctx.engagement):
+                items.append(ctx.item("subdomain", clean_host, "shodan"))
         for port in payload.get("ports") or []:
             items.append(ctx.item("port", f"{host}:{port}", "shodan", attributes={"host": host, "port": port}))
         for service in payload.get("data") or []:
@@ -262,12 +280,14 @@ class CensysAdapter(HttpAdapter):
 
     async def validate_configuration(self) -> list[str]:
         errors = await super().validate_configuration()
-        if not self.settings.censys_base_url.startswith("https://"):
-            errors.append("CENSYS_BASE_URL must use HTTPS")
+        errors.extend(self.validate_service_url(self.settings.censys_base_url, "CENSYS_BASE_URL"))
         return errors
 
     async def execute(self, ctx: ExecutionContext) -> AdapterOutput:
         self.require_credentials()
+        url_errors = self.validate_service_url(self.settings.censys_base_url, "CENSYS_BASE_URL")
+        if url_errors:
+            raise ConfigurationError("; ".join(url_errors))
         query = f"names:{ctx.normalized_target}" if ctx.scope_decision.target_kind == "domain" else f"ip:{ctx.normalized_target}"
         response = await self.http.request(
             "GET",
@@ -401,10 +421,13 @@ class VirusTotalAdapter(HttpAdapter):
                 },
             )
         ]
-        max_pages = max(1, min(int(ctx.params.get("max_pages") or 2), 5))
+        max_pages = bounded_int(ctx.params.get("max_pages"), "max_pages", default=2, minimum=1, maximum=5)
         next_url: str | None = f"{self.base}/domains/{ctx.normalized_target}/subdomains?limit=40"
         for _ in range(max_pages):
             if not next_url:
+                break
+            if not str(next_url).startswith(self.base + "/"):
+                errors.append("stopped following off-origin VirusTotal pagination link")
                 break
             sub_response = await self.http.request("GET", next_url, headers=self.headers, expected_status=(200,))
             sub_payload, sub_errors = parse_json_document(sub_response.text)
@@ -413,7 +436,7 @@ class VirusTotalAdapter(HttpAdapter):
                 break
             for entry in sub_payload.get("data") or []:
                 subdomain = (entry.get("id") or "").strip().lower()
-                if subdomain:
+                if subdomain and is_candidate_host_in_scope(subdomain, ctx.engagement):
                     items.append(ctx.item("subdomain", subdomain, "virustotal"))
             next_url = (sub_payload.get("links") or {}).get("next")
         resolutions = await self.http.request(
@@ -621,9 +644,11 @@ class SecurityTrailsAdapter(HttpAdapter):
         if not isinstance(payload, dict):
             return AdapterOutput(errors=errors or ["unexpected SecurityTrails response"])
         items = [
-            ctx.item("subdomain", f"{sub}.{ctx.normalized_target}", "securitytrails")
+            ctx.item("subdomain", fqdn, "securitytrails")
             for sub in payload.get("subdomains") or []
             if sub
+            for fqdn in [f"{sub}.{ctx.normalized_target}".strip().lower()]
+            if is_candidate_host_in_scope(fqdn, ctx.engagement)
         ]
         return AdapterOutput(items=items)
 
@@ -743,7 +768,7 @@ class OtxAdapter(HttpAdapter):
         items = []
         errors: list[str] = []
         page = 1
-        max_pages = max(1, min(int(ctx.params.get("max_pages") or 2), 5))
+        max_pages = bounded_int(ctx.params.get("max_pages"), "max_pages", default=2, minimum=1, maximum=5)
         while page <= max_pages:
             response = await self.http.request(
                 "GET",
@@ -763,18 +788,21 @@ class OtxAdapter(HttpAdapter):
                 address = record.get("address")
                 first_seen = parse_datetime(record.get("first"))
                 last_seen = parse_datetime(record.get("last"))
+                host_allowed = True
                 if hostname:
-                    items.append(
-                        ctx.item(
-                            "subdomain",
-                            str(hostname).lower(),
-                            "alienvault_otx",
-                            first_seen=first_seen,
-                            last_seen=last_seen,
-                            attributes={"record_type": record.get("record_type")},
+                    host_allowed = is_candidate_host_in_scope(hostname, ctx.engagement)
+                    if host_allowed:
+                        items.append(
+                            ctx.item(
+                                "subdomain",
+                                str(hostname).lower(),
+                                "alienvault_otx",
+                                first_seen=first_seen,
+                                last_seen=last_seen,
+                                attributes={"record_type": record.get("record_type")},
+                            )
                         )
-                    )
-                if address:
+                if address and host_allowed:
                     items.append(
                         ctx.item(
                             "ip",
@@ -880,9 +908,10 @@ class HibpAdapter(HttpAdapter):
 
     async def execute(self, ctx: ExecutionContext) -> AdapterOutput:
         self.require_credentials()
+        encoded_account = quote(ctx.normalized_target, safe="")
         response = await self.http.request(
             "GET",
-            f"https://haveibeenpwned.com/api/v3/breachedaccount/{ctx.normalized_target}",
+            f"https://haveibeenpwned.com/api/v3/breachedaccount/{encoded_account}",
             params={"truncateResponse": "false"},
             headers={"hibp-api-key": self.credential("hibp_api_key") or ""},
             expected_status=(200, 404),
@@ -919,16 +948,16 @@ class HibpAdapter(HttpAdapter):
 class GithubCodeAdapter(HttpAdapter):
     spec = ToolSpec(
         key="github",
-        name="GitHub Code Search",
+        name="GitHub Code Search & Advisories",
         module="passive_recon",
-        description="Public repository code search via the GitHub REST API (requires token).",
+        description="Public repository code search and GitHub Security Advisories via GitHub REST API.",
         execution="api",
         safety=SafetyClass.PASSIVE,
         credentials=("github_token",),
-        docs_url="https://docs.github.com/en/rest/search/search",
+        docs_url="https://docs.github.com/en/rest/security-advisories/global-advisories",
         license="GitHub API terms",
-        verification="template",
-        target_kinds=("domain", "other"),
+        verification="fixture_tested",
+        target_kinds=("domain", "package", "other"),
         operations={
             "code_search": OperationSpec(
                 name="code_search",
@@ -937,11 +966,44 @@ class GithubCodeAdapter(HttpAdapter):
                 safety=SafetyClass.PASSIVE,
                 result_types=("code_reference", "repository"),
                 network=False,
-            )
+                target_kinds=("domain", "other"),
+            ),
+            "advisory_search": OperationSpec(
+                name="advisory_search",
+                description="Search GitHub Security Advisories global feed by CVE, package or ecosystem.",
+                method=EXPLOIT_INTEL,
+                safety=SafetyClass.PASSIVE,
+                result_types=("vulnerability", "cve", "dependency"),
+                network=False,
+                target_kinds=("package", "other"),
+            ),
+            "advisory_lookup": OperationSpec(
+                name="advisory_lookup",
+                description="Look up a single GitHub Security Advisory by GHSA identifier.",
+                method=EXPLOIT_INTEL,
+                safety=SafetyClass.PASSIVE,
+                result_types=("vulnerability", "cve"),
+                network=False,
+                target_kinds=("other",),
+            ),
         },
     )
 
+    def _gh_headers(self) -> dict[str, str]:
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        token = self.credential("github_token")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
     async def execute(self, ctx: ExecutionContext) -> AdapterOutput:
+        if ctx.operation == "advisory_lookup":
+            return await self._advisory_lookup(ctx)
+        if ctx.operation == "advisory_search":
+            return await self._advisory_search(ctx)
         self.require_credentials()
         query = str(ctx.params.get("query") or ctx.normalized_target)
         size = max(1, min(int(ctx.params.get("size") or 50), 100))
@@ -949,11 +1011,7 @@ class GithubCodeAdapter(HttpAdapter):
             "GET",
             "https://api.github.com/search/code",
             params={"q": query, "per_page": size},
-            headers={
-                "Authorization": f"Bearer {self.credential('github_token')}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
+            headers=self._gh_headers(),
             expected_status=(200,),
         )
         payload, errors = parse_json_document(response.text)
@@ -988,6 +1046,113 @@ class GithubCodeAdapter(HttpAdapter):
                 )
         return AdapterOutput(items=items, metadata={"total_count": payload.get("total_count"), "query": query})
 
+    def _normalize_advisory(self, ctx: ExecutionContext, adv: dict[str, Any]) -> list[Any]:
+        ghsa = str(adv.get("ghsa_id") or "")
+        cve = str(adv.get("cve_id") or "").upper()
+        cvss = adv.get("cvss") or {}
+        score = safe_float(cvss.get("score"))
+        vector = cvss.get("vector_string")
+        cwes = [str(c.get("cwe_id")).upper() for c in adv.get("cwes") or [] if isinstance(c, dict) and c.get("cwe_id")]
+        items = [
+            ctx.item(
+                "vulnerability",
+                f"{ghsa}: {adv.get('summary') or ghsa}",
+                "github",
+                attributes={
+                    "ghsa_id": ghsa,
+                    "cve_id": cve or None,
+                    "severity": adv.get("severity"),
+                    "cvss_score": score,
+                    "cvss_vector": vector,
+                    "cwe_ids": cwes,
+                    "html_url": adv.get("html_url"),
+                },
+            )
+        ]
+        if cve:
+            items.append(
+                ctx.item("cve", cve, "github", attributes={"cvss_score": score, "cvss_vector": vector, "cwe_ids": cwes})
+            )
+        for vuln in adv.get("vulnerabilities") or []:
+            if not isinstance(vuln, dict):
+                continue
+            pkg = vuln.get("package") or {}
+            if pkg.get("name"):
+                items.append(
+                    ctx.item(
+                        "dependency",
+                        f"{pkg.get('ecosystem') or ''}:{pkg.get('name')}".lstrip(":"),
+                        "github",
+                        attributes={
+                            "vulnerable_version_range": vuln.get("vulnerable_version_range"),
+                            "first_patched_version": vuln.get("first_patched_version"),
+                        },
+                    )
+                )
+        return items
+
+    async def _advisory_lookup(self, ctx: ExecutionContext) -> AdapterOutput:
+        self.require_credentials()
+        ghsa = str(ctx.params.get("ghsa_id") or ctx.normalized_target).strip()
+        if not re.fullmatch(r"GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}", ghsa, re.IGNORECASE):
+            raise InputValidationError("advisory_lookup requires a valid GHSA identifier")
+        response = await self.http.request(
+            "GET",
+            f"https://api.github.com/advisories/{ghsa}",
+            headers=self._gh_headers(),
+            expected_status=(200, 404),
+        )
+        if response.status_code == 404:
+            return AdapterOutput(metadata={"not_found": True, "ghsa_id": ghsa})
+        payload, errors = parse_json_document(response.text)
+        if not isinstance(payload, dict):
+            return AdapterOutput(errors=errors or ["unexpected GitHub advisory response"])
+        return AdapterOutput(items=self._normalize_advisory(ctx, payload), errors=errors)
+
+    async def _advisory_search(self, ctx: ExecutionContext) -> AdapterOutput:
+        self.require_credentials()
+        params: dict[str, Any] = {"per_page": max(1, min(int(ctx.params.get("size") or 30), 100))}
+        target = ctx.normalized_target
+        if re.fullmatch(r"CVE-\d{4}-\d{4,7}", target, re.IGNORECASE):
+            params["cve_id"] = target.upper()
+        elif ":" in target or "/" in target:
+            colon_idx = target.find(":")
+            slash_idx = target.find("/")
+            if colon_idx > 0 and (slash_idx < 0 or colon_idx < slash_idx):
+                eco, pkg_ver = target.split(":", 1)
+            else:
+                eco, pkg_ver = target.split("/", 1)
+            if pkg_ver.startswith("@"):
+                name = pkg_ver.rsplit("@", 1)[0] if pkg_ver.count("@") >= 2 else pkg_ver
+            else:
+                name = pkg_ver.partition("@")[0]
+            if eco and name:
+                params["ecosystem"] = eco.strip().lower()
+                params["affects"] = name.strip()
+        if ctx.params.get("cve_id"):
+            params["cve_id"] = str(ctx.params["cve_id"]).upper()
+        if ctx.params.get("ecosystem"):
+            params["ecosystem"] = str(ctx.params["ecosystem"]).lower()
+        if ctx.params.get("affects"):
+            params["affects"] = str(ctx.params["affects"])
+        if ctx.params.get("severity"):
+            params["severity"] = str(ctx.params["severity"]).lower()
+        response = await self.http.request(
+            "GET",
+            "https://api.github.com/advisories",
+            params=params,
+            headers=self._gh_headers(),
+            expected_status=(200,),
+        )
+        payload, errors = parse_json_document(response.text)
+        if not isinstance(payload, list):
+            return AdapterOutput(errors=errors or ["unexpected GitHub advisories JSON shape"])
+        items = []
+        for adv in payload[:100]:
+            if isinstance(adv, dict):
+                items.extend(self._normalize_advisory(ctx, adv))
+        return AdapterOutput(items=items, errors=errors)
+
 
 class CommonCrawlAdapter(HttpAdapter):
     spec = ToolSpec(
@@ -1020,10 +1185,14 @@ class CommonCrawlAdapter(HttpAdapter):
         collections, errors = parse_json_document(info_response.text)
         if not isinstance(collections, list) or not collections:
             return AdapterOutput(errors=errors or ["Common Crawl collection list unavailable"])
-        cdx_api = collections[0].get("cdx-api")
+        cdx_api = str(collections[0].get("cdx-api") or "").strip()
         if not cdx_api:
             return AdapterOutput(errors=["Common Crawl collection has no cdx-api endpoint"])
-        limit = max(1, min(int(ctx.params.get("limit") or 500), 5000))
+        url_errors = validate_service_url(cdx_api, "CommonCrawl cdx-api")
+        cdx_host = (urlsplit(cdx_api).hostname or "").lower()
+        if url_errors or (cdx_host != "commoncrawl.org" and not cdx_host.endswith(".commoncrawl.org")):
+            return AdapterOutput(errors=url_errors or ["Common Crawl returned an untrusted cdx-api host"])
+        limit = bounded_int(ctx.params.get("limit"), "limit", default=500, minimum=1, maximum=5000)
         response = await self.http.request(
             "GET",
             cdx_api,
@@ -1199,7 +1368,9 @@ class ZoomEyeAdapter(HttpAdapter):
             if ip:
                 items.append(ctx.item("ip", str(ip), "zoomeye"))
             for domain in match.get("domains") or []:
-                items.append(ctx.item("subdomain", str(domain).lower(), "zoomeye"))
+                clean_domain = str(domain).strip().lower()
+                if is_candidate_host_in_scope(clean_domain, ctx.engagement):
+                    items.append(ctx.item("subdomain", clean_domain, "zoomeye"))
             if ip and port:
                 items.append(
                     ctx.item(

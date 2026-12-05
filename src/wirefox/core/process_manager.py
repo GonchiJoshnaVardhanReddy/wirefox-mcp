@@ -56,7 +56,7 @@ class ProcessManager:
             raise ExecutionError("argv contains a NUL byte")
 
         limit = max_output_bytes or self.settings.max_output_bytes
-        child_env = env or self.settings.tool_environment()
+        child_env = env if env is not None else self.settings.tool_environment()
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
             kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
@@ -126,13 +126,19 @@ class ProcessManager:
                 await process.wait()
             except asyncio.CancelledError:
                 await self._kill(process)
+                readers.cancel()
+                await asyncio.gather(readers, return_exceptions=True)
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2)
+                except (TimeoutError, ProcessLookupError):
+                    pass
                 raise
             await readers
         finally:
-            was_cancelled = job_id in self._cancelled
             async with self._lock:
+                was_cancelled = job_id in self._cancelled
                 self._processes.pop(job_id, None)
-            self._cancelled.discard(job_id)
+                self._cancelled.discard(job_id)
 
         duration = int((time.monotonic() - started) * 1000)
         output = CommandOutput(
@@ -166,15 +172,16 @@ class ProcessManager:
         async with self._lock:
             processes = list(self._processes.items())
         for job_id, process in processes:
-            self._cancelled.add(job_id)
+            async with self._lock:
+                self._cancelled.add(job_id)
             await self._kill(process)
         return len(processes)
 
     @staticmethod
     async def _kill(process: asyncio.subprocess.Process) -> None:
-        if process.returncode is not None:
-            return
         if os.name == "nt":
+            if process.returncode is not None:
+                return
             try:
                 killer = await asyncio.create_subprocess_exec(
                     "taskkill", "/PID", str(process.pid), "/T", "/F",
@@ -193,7 +200,8 @@ class ProcessManager:
             try:
                 os.killpg(os.getpgid(process.pid), signal.SIGKILL)  # type: ignore[attr-defined]
             except (ProcessLookupError, PermissionError):
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass

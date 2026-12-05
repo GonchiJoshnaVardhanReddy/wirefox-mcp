@@ -22,7 +22,8 @@ async def test_catalogue_has_no_duplicates_and_truthful_manual_entries(settings:
         for spec in manual:
             assert registry.get(spec.key) is None
             report = await registry.status(spec.key)
-            assert report.status is ToolState.UNSUPPORTED
+            assert report.status is ToolState.MANUAL
+            assert report.implementation_stage == "registered"
             assert "manual" in report.reason
 
         for spec in specs:

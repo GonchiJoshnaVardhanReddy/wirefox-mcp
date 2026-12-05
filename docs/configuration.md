@@ -84,6 +84,7 @@ Child processes receive a minimal environment (PATH, home, temp and OS essential
 | `WIREFOX_BLOCK_PRIVATE_IPS` | `true` | Block RFC1918, loopback, link-local and reserved addresses |
 | `WIREFOX_LAB_MODE` | `false` | Sets `block_private_ips=false` for lab use. The engagement must still allow private IPs |
 | `WIREFOX_ALLOW_AGENT_SCOPE_CREATION` | `false` | Allow MCP clients to create/close engagements |
+| `WIREFOX_REQUIRE_EXPLICIT_TARGET_AUTHORIZATION` | `false` | Require explicit per-class `authorized_targets` for non-network targets (`interface` and `device` ALWAYS require explicit exact authorization regardless of this setting) |
 | `WIREFOX_MAX_REDIRECTS` | `5` | HTTP redirect limit for adapters that follow redirects |
 
 `WIREFOX_SCOPE_REQUIRED=false` is intended only for isolated development. Do not use it against real targets.
@@ -111,6 +112,23 @@ The endpoint is a local integration endpoint, not an assessment target. Loopback
 is permitted for this connection only and does not relax private-IP blocking for
 scan targets. Burp being unavailable never blocks WireFox startup.
 
+## Caido MCP
+
+The Caido MCP integration is disabled by default (`WIREFOX_CAIDO_MCP_ENABLED=false`)
+and restricted to a read-only allowlist. See [Caido MCP](caido-mcp.md).
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WIREFOX_CAIDO_MCP_ENABLED` | `false` | Enable the `caido_mcp` read-only adapter |
+| `WIREFOX_CAIDO_MCP_TRANSPORT` | `stdio` | `stdio`, `sse` or `streamable-http` |
+| `WIREFOX_CAIDO_MCP_URL` | `http://127.0.0.1:4100/mcp` | Remote SSE or Streamable HTTP URL |
+| `WIREFOX_CAIDO_MCP_COMMAND` | `npx` | STDIO launcher executable |
+| `WIREFOX_CAIDO_MCP_ARGS` | empty | Launcher args (e.g. `-y @caido/mcp-server@4.0.0`) |
+| `WIREFOX_CAIDO_URL` | `http://127.0.0.1:8080` | Local Caido instance URL |
+| `WIREFOX_CAIDO_ACCESS_TOKEN` | empty | PAT / Bearer token (`SecretStr`), redacted everywhere |
+| `WIREFOX_CAIDO_MCP_MAX_HISTORY_ITEMS` | `100` | Maximum history records per query |
+| `WIREFOX_CAIDO_MCP_ALLOW_REMOTE_ENDPOINT` | `false` | Require HTTPS if remote endpoints are explicitly allowed |
+
 ## API credentials
 
 Credentials are read only by the adapters that declare them. A missing required credential produces `API_KEY_REQUIRED`, not a fake success.
@@ -134,6 +152,13 @@ Credentials are read only by the adapters that declare them. A missing required 
 | `WIREFOX_SONARQUBE_URL` + `WIREFOX_SONARQUBE_TOKEN` | SonarQube | Both required |
 | `WIREFOX_DEPENDENCY_TRACK_URL` + `WIREFOX_DEPENDENCY_TRACK_API_KEY` | Dependency-Track | Both required |
 | `WIREFOX_NETBOX_URL` + `WIREFOX_NETBOX_TOKEN` | NetBox | Both required |
+| `WIREFOX_OSV_API_URL` | OSV API | No (default `https://api.osv.dev`) |
+| `WIREFOX_WAPPALYZER_API_URL` + `WIREFOX_WAPPALYZER_API_KEY` | Wappalyzer API | Key required for remote lookup API |
+| `WIREFOX_INTERACTSH_SERVER` + `WIREFOX_INTERACTSH_TOKEN` | Interactsh OOB probe | Optional custom server / token |
+| `WIREFOX_PACKETSTORM_API_URL` + `WIREFOX_PACKETSTORM_API_KEY` | Packet Storm Security | Key required (`API_KEY_REQUIRED` if unset) |
+| `WIREFOX_GHIDRA_HEADLESS_PATH` | Ghidra `analyzeHeadless` | Optional override if not on `PATH` |
+| `WIREFOX_FARADAY_URL` + `WIREFOX_FARADAY_TOKEN` | Faraday REST API | Both required |
+| `WIREFOX_DRADIS_URL` + `WIREFOX_DRADIS_API_TOKEN` | Dradis REST API | Both required |
 
 Self-hosted URLs must use HTTPS unless they point at localhost. This prevents accidentally sending tokens over plaintext.
 

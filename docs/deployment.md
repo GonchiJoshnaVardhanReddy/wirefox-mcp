@@ -104,7 +104,7 @@ The image:
 - Runs as the unprivileged `wirefox` user.
 - Stores data in `/data` (a volume).
 - Listens on `8765` and sets `WIREFOX_TRANSPORT=streamable-http`.
-- Has a health check using `wirefox version`.
+- Has a health check using `wirefox doctor`.
 
 The container does **not** include nmap, nuclei, ffuf, sqlmap or any other security tool. Extend the image or mount a toolchain if you need them:
 
@@ -204,4 +204,4 @@ Use a service wrapper (NSSM, WinSW) to run `wirefox-mcp.exe`. Set the data direc
 - Monitor disk usage. Evidence and reports grow with every scan, and output caps are per process, not per engagement.
 - Do not expose the server to the public internet without TLS, authentication, rate limiting and monitoring.
 
-See [Configuration](configuration.md) for every setting and [Troubleshooting](troubleshooting.md) for failure modes.
+See [Configuration](configuration.md) for every setting, [Installation](installation.md) for opt-in external tool installers, and [Troubleshooting](troubleshooting.md) for failure modes.

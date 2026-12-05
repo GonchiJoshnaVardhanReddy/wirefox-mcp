@@ -21,11 +21,11 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)((?:phpsessid|jsessionid|asp\.net_sessionid)\s*[:=]\s*)[^;\r\n,]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[:=]\s*)[^\s,;'\"]+"), r"\1[REDACTED]"),
     (re.compile(r'(?i)("(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|session(?:id)?|access[_-]?token|refresh[_-]?token|id[_-]?token)"\s*:\s*)"(?:[^"\\]|\\.)*"'), r'\1"[REDACTED]"'),
-    (re.compile(r"(?i)([?&](?:password|passwd|secret|token|api[_-]?key|session(?:id)?|access[_-]?token|refresh[_-]?token)=)[^&\s#]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)([?&](?:password|passwd|secret|token|api[_-]?key|apikey|key|x-api-key|session(?:id)?|access[_-]?token|refresh[_-]?token)=)[^&\s#]+"), r"\1[REDACTED]"),
     (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
     (re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"), "[REDACTED_SLACK_TOKEN]"),
-    (re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[REDACTED_JWT]"),
+    (re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?"), "[REDACTED_JWT]"),
     (re.compile(r"(?i)(://[^/\s:@]+:)[^/\s@]+(@)"), r"\1[REDACTED]\2"),
     (re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", re.DOTALL), "[REDACTED_PRIVATE_KEY]"),
 )
@@ -49,6 +49,8 @@ def redact_value(value: Any, *, key: str = "", depth: int = 0) -> Any:
         return redact_text(value)
     if isinstance(value, Mapping):
         return {str(k): redact_value(v, key=str(k), depth=depth + 1) for k, v in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return [redact_value(item, depth=depth + 1) for item in sorted(value, key=str)]
     if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
         return [redact_value(item, depth=depth + 1) for item in value]
     if isinstance(value, (bytes, bytearray)):

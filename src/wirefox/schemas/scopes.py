@@ -28,6 +28,11 @@ class Engagement(BaseModel):
     excluded_ip_ranges: list[str] = Field(default_factory=list)
     allowed_methods: list[str] = Field(default_factory=list)
     disallowed_methods: list[str] = Field(default_factory=list)
+    # Explicit per-class authorization for non-network targets: paths,
+    # repositories, images, packages, clusters, devices, interfaces, PCAPs,
+    # cloud accounts and AD domains. An empty list means "no restriction for
+    # this class" unless WIREFOX_REQUIRE_EXPLICIT_TARGET_AUTHORIZATION is set.
+    authorized_targets: dict[str, list[str]] = Field(default_factory=dict)
     max_concurrency: int = Field(default=2, ge=1, le=32)
     max_rps: float = Field(default=5.0, gt=0, le=1000)
     window_start: datetime | None = None
@@ -51,6 +56,19 @@ class Engagement(BaseModel):
                 raise ValueError(f"domain scope entries must be bare domains: {value!r}")
             cleaned.append(item)
         return sorted(set(cleaned))
+
+    @field_validator("authorized_targets")
+    @classmethod
+    def _clean_authorized_targets(cls, values: dict[str, list[str]]) -> dict[str, list[str]]:
+        cleaned: dict[str, list[str]] = {}
+        for kind, entries in (values or {}).items():
+            key = str(kind).strip().lower()
+            if not key:
+                continue
+            items = [str(entry).strip() for entry in (entries or []) if str(entry).strip()]
+            if items:
+                cleaned[key] = sorted(set(items))
+        return cleaned
 
     @model_validator(mode="after")
     def _check_window(self) -> Engagement:

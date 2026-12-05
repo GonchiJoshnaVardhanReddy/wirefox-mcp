@@ -11,6 +11,7 @@ from wirefox.server.context import lifespan
 from wirefox.server.prompts import register_prompts
 from wirefox.server.resources import register_resources
 from wirefox.server.tools import register_tools
+from wirefox.utils.logging import configure_logging
 
 INSTRUCTIONS = """\
 WireFox MCP is a scope-governed security orchestration server.
@@ -47,6 +48,7 @@ def create_server() -> MCPServer:
         lifespan=lifespan,
         log_level=cast(Any, settings.log_level),
     )
+    configure_logging(settings)
     register_tools(mcp)
     register_resources(mcp)
     register_prompts(mcp)

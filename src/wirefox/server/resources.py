@@ -9,6 +9,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ResourceNotFoundError
 
 from wirefox.core.engagement import engagement_summary
+from wirefox.core.standards import standards_catalog
 from wirefox.server.context import AppContext, app_context, current_context
 
 OPERATING_RULES = """# WireFox operating rules
@@ -185,3 +186,13 @@ def register_resources(mcp: MCPServer) -> None:
     )
     async def quickstart_resource() -> str:
         return QUICKSTART
+
+    @mcp.resource(
+        "wirefox://standards",
+        name="wirefox-standards",
+        title="Security standards and methodologies",
+        description="OWASP WSTG, ASVS, API Top 10, CRS, CVSS and OpenAPI reference catalogs.",
+        mime_type="application/json",
+    )
+    async def standards_resource() -> str:
+        return _json(standards_catalog())

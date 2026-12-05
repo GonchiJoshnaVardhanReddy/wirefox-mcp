@@ -78,7 +78,9 @@ Parsing rules:
 
 ## Assets and relations
 
-Adapters emit assets (`domain`, `subdomain`, `ip`, `url`, `endpoint`, `service`, `technology`, `certificate`, `repository`, `container_image`, `cloud_account`, and so on) and relations (`resolves_to`, `hosts`, `exposes`, `uses`, `belongs_to`, `related_to`, and so on). Assets are upserted by `(engagement_id, key)` with source tracking. Relations are deduplicated by source, type and target.
+Adapters emit assets (`domain`, `subdomain`, `ip`, `url`, `endpoint`, `service`, `technology`, `certificate`, `repository`, `container_image`, `sbom_package`, `dependency`, `cloud_account`, `cloud_resource`, `ad_domain`, `ad_account`, `ad_group`, `ad_computer`, `mobile_application`, `network_interface`, `pcap_capture`, and so on) and relations (`resolves_to`, `hosts`, `exposes`, `uses`, `depends_on`, `contains_vulnerability`, `member_of`, `belongs_to`, `captured_on`, `related_to`, and so on). Assets are upserted by `(engagement_id, key)` with source tracking. Relations are deduplicated by source, type and target.
+
+`core/reports.py`, `core/sarif.py`, `core/correlation.py` and `core/standards.py` additionally support SARIF v2.1.0 ingestion, cross-tool finding correlation/prioritization, CVSS v3/v4 vector parsing and OpenAPI schema inspection, and engagements record `authorized_targets` in generated reports.
 
 SQL is authoritative. When Neo4j is enabled, the graph builder mirrors nodes and edges best-effort. Graph failures are logged and do not roll back SQL writes.
 

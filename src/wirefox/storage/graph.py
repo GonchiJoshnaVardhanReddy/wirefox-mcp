@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from neo4j import AsyncDriver, AsyncGraphDatabase
@@ -102,7 +103,7 @@ class GraphService:
                         key=asset.key,
                         type=asset.type.value,
                         name=asset.name,
-                        attributes=asset.attributes,
+                        attributes=json.dumps(asset.attributes or {}, default=str),
                         sources=asset.sources,
                         confidence=asset.confidence,
                         first_seen=asset.first_seen.isoformat(),
@@ -121,7 +122,7 @@ class GraphService:
                         target_key=rel.target_key,
                         confidence=rel.confidence,
                         sources=rel.sources,
-                        attributes=rel.attributes,
+                        attributes=json.dumps(rel.attributes or {}, default=str),
                         last_seen=rel.last_seen.isoformat(),
                     )
             return True
@@ -136,7 +137,8 @@ class GraphService:
         query = (
             "MATCH path = (start:Asset {engagement_id: $engagement_id})"
             "-[*1..4]->(finding:Finding {engagement_id: $engagement_id}) "
-            "WHERE start.type IN ['Domain','Subdomain','IPAddress','WebApplication'] "
+            "WHERE start.type IN ['Domain','Subdomain','IPAddress','WebApplication',"
+            "'CloudAccount','ADDomain','Repository','Container','MobileApplication'] "
             "RETURN [n IN nodes(path) | {key: n.key, type: n.type, name: n.name}] AS nodes, "
             "[r IN relationships(path) | type(r)] AS relationships "
             "LIMIT $limit"
@@ -150,9 +152,13 @@ class GraphService:
             raise ConfigurationError("Neo4j is required for topology queries")
         query = (
             "MATCH (a:Asset {engagement_id: $engagement_id}) "
-            "WHERE a.type IN ['Domain','Subdomain','IPAddress','Port','Service','WebApplication'] "
+            "WHERE a.type IN ['Domain','Subdomain','IPAddress','Port','Service','WebApplication',"
+            "'API','Repository','Dependency','SBOMPackage','Container','CloudAccount','CloudResource',"
+            "'ADDomain','ADAccount','ADGroup','ADComputer','MobileApplication','NetworkInterface','PCAPCapture'] "
             "OPTIONAL MATCH (a)-[r]->(b:Asset {engagement_id: $engagement_id}) "
-            "WHERE b.type IN ['Domain','Subdomain','IPAddress','Port','Service','WebApplication'] "
+            "WHERE b.type IN ['Domain','Subdomain','IPAddress','Port','Service','WebApplication',"
+            "'API','Repository','Dependency','SBOMPackage','Container','CloudAccount','CloudResource',"
+            "'ADDomain','ADAccount','ADGroup','ADComputer','MobileApplication','NetworkInterface','PCAPCapture'] "
             "RETURN collect(DISTINCT {key:a.key, type:a.type, name:a.name}) AS nodes, "
             "collect(DISTINCT CASE WHEN b IS NULL THEN null ELSE "
             "{source:a.key, target:b.key, type:type(r)} END) AS edges"

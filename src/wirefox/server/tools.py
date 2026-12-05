@@ -36,7 +36,27 @@ WRITE_LOCAL = ToolAnnotations(read_only_hint=False, destructive_hint=False, open
 EXECUTE = ToolAnnotations(read_only_hint=False, destructive_hint=None, open_world_hint=True)
 INTRUSIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
 
-TargetKindHint = Literal["domain", "ip", "cidr", "url", "path", "image", "account", "email", "username", "other"]
+TargetKindHint = Literal[
+    "domain",
+    "ip",
+    "cidr",
+    "url",
+    "path",
+    "image",
+    "account",
+    "email",
+    "username",
+    "repository",
+    "package",
+    "cluster",
+    "device",
+    "interface",
+    "pcap",
+    "ad_domain",
+    "cloud_tenant",
+    "cloud_resource",
+    "other",
+]
 
 
 def _guard(fn: Any) -> Any:
@@ -81,18 +101,8 @@ def _kind_hint_for(app: AppContext, tool: str, operation: str) -> str | None:
     if op is None:
         return None
     kinds = op.target_kinds
-    if kinds == ("path",):
-        return "path"
-    if kinds == ("image",):
-        return "image"
-    if kinds == ("account",):
-        return "account"
-    if kinds == ("email",):
-        return "email"
-    if kinds == ("username",):
-        return "username"
-    if kinds == ("other",):
-        return "other"
+    if len(kinds) == 1:
+        return kinds[0]
     return None
 
 
@@ -115,6 +125,11 @@ async def _create_approval(
         raise NotFoundError(
             f"{spec.name} does not support operation {operation!r}",
             details={"supported_operations": sorted(spec.operations)},
+        )
+    if spec.execution == "manual":
+        raise WireFoxError(
+            f"{spec.name} is a manual operator handoff and cannot be approved for execution",
+            details={"error_code": "MANUAL_HANDOFF"},
         )
     params = dict(params or {})
     decision = await app.scope.validate(
@@ -332,6 +347,7 @@ def register_tools(mcp: MCPServer) -> None:
                     "status": report.status.value,
                     "reason": report.reason,
                     "version": report.version,
+                    "implementation_stage": report.implementation_stage,
                     "operations": spec.capabilities if spec else [],
                     "required_credentials": list(spec.credentials) if spec else [],
                     "missing_credentials": report.missing_credentials,
@@ -342,9 +358,8 @@ def register_tools(mcp: MCPServer) -> None:
             "count": len(items),
             "items": items,
             "note": (
-                "manual execution entries are operator handoffs and are never run by WireFox. "
-                "verification=template means the adapter was written against documented interfaces but "
-                "was not exercised against a live service in this environment."
+                "manual execution entries report status=MANUAL and are never run by WireFox. "
+                "verification distinguishes template, fixture_tested/tested, live_tested and verified_interop."
             ),
         }
 
@@ -382,6 +397,9 @@ def register_tools(mcp: MCPServer) -> None:
             "install_hint": spec.install_hint,
             "docs_url": spec.docs_url,
             "license": spec.license,
+            "os_support": list(spec.os_support),
+            "required_runtime": spec.required_runtime,
+            "known_limitations": spec.known_limitations,
             "target_kinds": list(spec.target_kinds),
             "required_credentials": list(spec.credentials),
             "operations": {
@@ -584,6 +602,7 @@ def register_tools(mcp: MCPServer) -> None:
         excluded_ip_ranges: list[str] | None = None,
         allowed_methods: list[str] | None = None,
         disallowed_methods: list[str] | None = None,
+        authorized_targets: dict[str, list[str]] | None = None,
         expires_in_days: int = 30,
         approval_policy: str = "manual_for_intrusive",
         max_concurrency: int = 2,
@@ -614,6 +633,7 @@ def register_tools(mcp: MCPServer) -> None:
             excluded_ip_ranges=excluded_ip_ranges,
             allowed_methods=allowed_methods,
             disallowed_methods=disallowed_methods,
+            authorized_targets=authorized_targets,
             expires_in_days=expires_in_days,
             approval_policy=approval_policy,
             max_concurrency=max_concurrency,
@@ -628,7 +648,11 @@ def register_tools(mcp: MCPServer) -> None:
             operation="create",
             engagement_id=engagement.id,
             target=organization,
-            params={"domains": engagement.domains, "ip_ranges": engagement.ip_ranges},
+            params={
+                "domains": engagement.domains,
+                "ip_ranges": engagement.ip_ranges,
+                "authorized_targets": engagement.authorized_targets,
+            },
             session_id=ctx.request_id,
             scope_allowed=True,
             scope_reason="engagement created",

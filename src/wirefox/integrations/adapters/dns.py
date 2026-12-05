@@ -156,8 +156,10 @@ class DnsAdapter(BaseAdapter):
                 }
             )
         elif record_type == "CAA":
-            value = f"{answer.flags} {answer.tag.decode() if isinstance(answer.tag, bytes) else answer.tag} {answer.value.decode() if isinstance(answer.value, bytes) else answer.value}"
-            attributes.update({"flags": answer.flags, "tag": str(answer.tag), "caa_value": str(answer.value)})
+            tag_text = answer.tag.decode("utf-8", errors="replace") if isinstance(answer.tag, bytes) else str(answer.tag)
+            caa_text = answer.value.decode("utf-8", errors="replace") if isinstance(answer.value, bytes) else str(answer.value)
+            value = f"{answer.flags} {tag_text} {caa_text}"
+            attributes.update({"flags": answer.flags, "tag": tag_text, "caa_value": caa_text})
         elif record_type == "SRV":
             value = f"{answer.priority} {answer.weight} {answer.port} {str(answer.target).rstrip('.')}"
             attributes.update(

@@ -10,7 +10,9 @@ from wirefox.core.context import ExecutionContext
 from wirefox.core.errors import ConfigurationError, InputValidationError
 from wirefox.core.normalizer import normalize_severity
 from wirefox.core.permissions import EXPLOIT_INTEL, PASSIVE_OSINT, SOURCE_SCAN
-from wirefox.integrations.adapters._util import parse_json_document, safe_float
+from wirefox.core.sanitization import redact_text
+from wirefox.core.standards import severity_from_cvss_score
+from wirefox.integrations.adapters._util import as_list, parse_json_document, safe_float
 from wirefox.integrations.base import AdapterOutput, OperationSpec, ToolSpec
 from wirefox.integrations.cli import HttpAdapter
 from wirefox.schemas.common import SafetyClass
@@ -336,14 +338,14 @@ class SonarQubeAdapter(HttpAdapter):
 
     async def validate_configuration(self) -> list[str]:
         errors = await super().validate_configuration()
-        if not self.settings.sonarqube_url:
-            errors.append("missing configuration: SONARQUBE_URL")
-        elif not self.settings.sonarqube_url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
-            errors.append("SONARQUBE_URL must use HTTPS unless it is localhost")
+        errors.extend(self.validate_service_url(self.settings.sonarqube_url, "SONARQUBE_URL"))
         return errors
 
     async def execute(self, ctx: ExecutionContext) -> AdapterOutput:
         self.require_credentials()
+        url_errors = self.validate_service_url(self.settings.sonarqube_url, "SONARQUBE_URL")
+        if url_errors:
+            raise ConfigurationError("; ".join(url_errors))
         project = str(ctx.params.get("project") or ctx.normalized_target).strip()
         if not project or len(project) > 200:
             raise InputValidationError("a SonarQube project key is required")
@@ -421,14 +423,18 @@ class DependencyTrackAdapter(HttpAdapter):
 
     async def validate_configuration(self) -> list[str]:
         errors = await super().validate_configuration()
-        if not self.settings.dependency_track_url:
-            errors.append("missing configuration: DEPENDENCY_TRACK_URL")
-        elif not self.settings.dependency_track_url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
-            errors.append("DEPENDENCY_TRACK_URL must use HTTPS unless it is localhost")
+        errors.extend(
+            self.validate_service_url(self.settings.dependency_track_url, "DEPENDENCY_TRACK_URL")
+        )
         return errors
 
     async def execute(self, ctx: ExecutionContext) -> AdapterOutput:
         self.require_credentials()
+        url_errors = self.validate_service_url(
+            self.settings.dependency_track_url, "DEPENDENCY_TRACK_URL"
+        )
+        if url_errors:
+            raise ConfigurationError("; ".join(url_errors))
         project_name = str(ctx.params.get("project") or ctx.normalized_target).strip()
         if not project_name:
             raise InputValidationError("a Dependency-Track project name is required")
@@ -441,9 +447,9 @@ class DependencyTrackAdapter(HttpAdapter):
         if not isinstance(projects, list) or not projects:
             return AdapterOutput(errors=errors or [f"project not found: {project_name}"])
         project = projects[0] if isinstance(projects[0], dict) else {}
-        uuid = project.get("uuid")
-        if not uuid:
-            return AdapterOutput(errors=["Dependency-Track project has no uuid"])
+        uuid = str(project.get("uuid") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9-]+", uuid):
+            return AdapterOutput(errors=["Dependency-Track project returned invalid uuid"])
         findings_response = await self.http.request(
             "GET", f"{base}/api/v1/finding/project/{uuid}", headers=headers, expected_status=(200,)
         )
@@ -519,14 +525,14 @@ class NetBoxAdapter(HttpAdapter):
 
     async def validate_configuration(self) -> list[str]:
         errors = await super().validate_configuration()
-        if not self.settings.netbox_url:
-            errors.append("missing configuration: NETBOX_URL")
-        elif not self.settings.netbox_url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
-            errors.append("NETBOX_URL must use HTTPS unless it is localhost")
+        errors.extend(self.validate_service_url(self.settings.netbox_url, "NETBOX_URL"))
         return errors
 
     async def execute(self, ctx: ExecutionContext) -> AdapterOutput:
         self.require_credentials()
+        url_errors = self.validate_service_url(self.settings.netbox_url, "NETBOX_URL")
+        if url_errors:
+            raise ConfigurationError("; ".join(url_errors))
         response = await self.http.request(
             "GET",
             f"{self.settings.netbox_url.rstrip('/')}/api/ipam/ip-addresses/",
@@ -567,3 +573,289 @@ class NetBoxAdapter(HttpAdapter):
                     )
                 )
         return AdapterOutput(items=items, metadata={"count": payload.get("count")})
+
+
+class OsvApiAdapter(HttpAdapter):
+    spec = ToolSpec(
+        key="osv",
+        name="OSV API",
+        module="intel",
+        description="Open Source Vulnerabilities (OSV.dev) REST API for package and advisory queries.",
+        execution="api",
+        safety=SafetyClass.PASSIVE,
+        credentials=(),
+        docs_url="https://google.github.io/osv.dev/api/",
+        license="Apache-2.0",
+        verification="fixture_tested",
+        target_kinds=("package", "other"),
+        operations={
+            "package_query": OperationSpec(
+                name="package_query",
+                description="Query OSV vulnerabilities for a package formatted as ecosystem:name@version.",
+                method=EXPLOIT_INTEL,
+                safety=SafetyClass.PASSIVE,
+                result_types=("vulnerability", "cve", "dependency"),
+                network=False,
+                target_kinds=("package",),
+            ),
+            "vuln_lookup": OperationSpec(
+                name="vuln_lookup",
+                description="Retrieve full advisory metadata for an OSV, GHSA or CVE identifier.",
+                method=EXPLOIT_INTEL,
+                safety=SafetyClass.PASSIVE,
+                result_types=("vulnerability", "cve"),
+                network=False,
+                target_kinds=("other",),
+            ),
+            "batch_query": OperationSpec(
+                name="batch_query",
+                description="Batch query up to 100 package/version pairs against OSV.",
+                method=EXPLOIT_INTEL,
+                safety=SafetyClass.PASSIVE,
+                result_types=("vulnerability", "cve", "dependency"),
+                network=False,
+                target_kinds=("package", "other"),
+            ),
+        },
+    )
+
+    @property
+    def base(self) -> str:
+        return self.settings.osv_api_url.rstrip("/")
+
+    @staticmethod
+    def _parse_package_spec(spec_text: str) -> dict[str, Any]:
+        # Expected forms: ecosystem:name@version or ecosystem/name@version (supports @scope/pkg@version)
+        raw = str(spec_text).strip()
+        colon_idx = raw.find(":")
+        slash_idx = raw.find("/")
+        if colon_idx > 0 and (slash_idx < 0 or colon_idx < slash_idx):
+            ecosystem, pkg_ver = raw.split(":", 1)
+        elif slash_idx > 0:
+            ecosystem, pkg_ver = raw.split("/", 1)
+        else:
+            raise InputValidationError(
+                "package targets must look like 'ecosystem:name@version' or 'ecosystem/name@version'"
+            )
+        ecosystem = ecosystem.strip()
+        pkg_ver = pkg_ver.strip()
+        if not ecosystem or not pkg_ver:
+            raise InputValidationError(
+                "package targets must look like 'ecosystem:name@version' or 'ecosystem/name@version'"
+            )
+        if pkg_ver.startswith("@"):
+            if pkg_ver.count("@") >= 2:
+                name, version = pkg_ver.rsplit("@", 1)
+            else:
+                name, version = pkg_ver, ""
+        elif "@" in pkg_ver:
+            name, _, version = pkg_ver.partition("@")
+        else:
+            name, version = pkg_ver, ""
+        name = name.strip()
+        version = version.strip()
+        if not name:
+            raise InputValidationError("package name is required")
+        body: dict[str, Any] = {"package": {"ecosystem": ecosystem, "name": name}}
+        if version:
+            body["version"] = version
+        return body
+
+    @staticmethod
+    def _cvss_from_osv(vuln: dict[str, Any]) -> tuple[float | None, str | None]:
+        for sev in vuln.get("severity") or []:
+            if not isinstance(sev, dict):
+                continue
+            score = safe_float(sev.get("score"))
+            if score is not None:
+                return score, None
+            raw = str(sev.get("score") or "")
+            if raw.startswith("CVSS:"):
+                return None, raw
+        return None, None
+
+    def _emit_vuln(self, ctx: ExecutionContext, vuln: dict[str, Any], pkg_label: str) -> list[Any]:
+        vuln_id = str(vuln.get("id") or "OSV-UNKNOWN")
+        aliases = [str(a).upper() for a in vuln.get("aliases") or [] if a]
+        cves = sorted({a for a in [vuln_id.upper(), *aliases] if a.startswith("CVE-")})
+        score, vector = self._cvss_from_osv(vuln)
+        severity = severity_from_cvss_score(score) if score is not None else normalize_severity(
+            (vuln.get("database_specific") or {}).get("severity")
+        )
+        items = [
+            ctx.item(
+                "vulnerability",
+                f"{vuln_id} ({pkg_label})".strip(),
+                "osv",
+                attributes={
+                    "osv_id": vuln_id,
+                    "aliases": aliases,
+                    "summary": vuln.get("summary"),
+                    "severity": severity.value,
+                    "cvss_score": score,
+                    "cvss_vector": vector,
+                },
+            )
+        ]
+        for cve in cves:
+            items.append(
+                ctx.item("cve", cve, "osv", attributes={"cvss_score": score, "cvss_vector": vector})
+            )
+        return items
+
+    async def execute(self, ctx: ExecutionContext) -> AdapterOutput:
+        url_errors = self.validate_service_url(self.settings.osv_api_url, "OSV_API_URL")
+        if url_errors:
+            raise ConfigurationError("; ".join(url_errors))
+        if ctx.operation == "vuln_lookup":
+            vuln_id = str(ctx.params.get("id") or ctx.normalized_target).strip()
+            if not re.fullmatch(r"[A-Za-z0-9._-]{3,80}", vuln_id):
+                raise InputValidationError("invalid OSV vulnerability identifier")
+            response = await self.http.request(
+                "GET", f"{self.base}/v1/vulns/{vuln_id}", expected_status=(200, 404)
+            )
+            if response.status_code == 404:
+                return AdapterOutput(metadata={"not_found": True, "id": vuln_id})
+            payload, errors = parse_json_document(response.text)
+            if not isinstance(payload, dict):
+                return AdapterOutput(errors=errors or ["unexpected OSV response"])
+            return AdapterOutput(items=self._emit_vuln(ctx, payload, vuln_id), errors=errors)
+
+        if ctx.operation == "batch_query":
+            raw_queries = ctx.params.get("packages") or [ctx.normalized_target]
+            if not isinstance(raw_queries, list) or not raw_queries:
+                raise InputValidationError("batch_query requires a non-empty 'packages' list")
+            if len(raw_queries) > 100:
+                raise InputValidationError("OSV batch_query accepts at most 100 packages")
+            queries = [self._parse_package_spec(str(item)) for item in raw_queries]
+            response = await self.http.request(
+                "POST", f"{self.base}/v1/querybatch", json_body={"queries": queries}, expected_status=(200,)
+            )
+            payload, errors = parse_json_document(response.text)
+            if not isinstance(payload, dict):
+                return AdapterOutput(errors=errors or ["unexpected OSV batch response"])
+            items = []
+            for spec_str, res in zip(raw_queries, payload.get("results") or [], strict=False):
+                if not isinstance(res, dict):
+                    continue
+                for vuln in res.get("vulns") or []:
+                    if isinstance(vuln, dict):
+                        items.extend(self._emit_vuln(ctx, vuln, str(spec_str)))
+            return AdapterOutput(items=items, errors=errors)
+
+        query_body = self._parse_package_spec(ctx.normalized_target)
+        response = await self.http.request(
+            "POST", f"{self.base}/v1/query", json_body=query_body, expected_status=(200,)
+        )
+        payload, errors = parse_json_document(response.text)
+        if not isinstance(payload, dict):
+            return AdapterOutput(errors=errors or ["unexpected OSV query response"])
+        items = [ctx.item("dependency", ctx.normalized_target, "osv")]
+        for vuln in payload.get("vulns") or []:
+            if isinstance(vuln, dict):
+                items.extend(self._emit_vuln(ctx, vuln, ctx.normalized_target))
+        return AdapterOutput(items=items, errors=errors)
+
+
+class PacketStormAdapter(HttpAdapter):
+    spec = ToolSpec(
+        key="packetstorm",
+        name="Packet Storm Security",
+        module="intel",
+        description=(
+            "Query Packet Storm Security exploits, advisories and CVE feeds via authenticated REST API "
+            "(status reports API_KEY_REQUIRED unless WIREFOX_PACKETSTORM_API_KEY is configured)."
+        ),
+        execution="api",
+        safety=SafetyClass.PASSIVE,
+        credentials=("packetstorm_api_key",),
+        docs_url="https://packetstorm.news/api",
+        license="Commercial / Feed Terms",
+        verification="fixture_tested",
+        target_kinds=("other",),
+        operations={
+            "cve_search": OperationSpec(
+                name="cve_search",
+                description="Query Packet Storm advisories and exploits by CVE identifier.",
+                method=EXPLOIT_INTEL,
+                safety=SafetyClass.PASSIVE,
+                result_types=("exploit_reference", "cve"),
+                network=False,
+                target_kinds=("other",),
+            ),
+            "advisory_search": OperationSpec(
+                name="advisory_search",
+                description="Search Packet Storm advisories and exploit files by keyword.",
+                method=EXPLOIT_INTEL,
+                safety=SafetyClass.PASSIVE,
+                result_types=("exploit_reference", "cve"),
+                network=False,
+                target_kinds=("other",),
+            ),
+        },
+    )
+
+    async def validate_configuration(self) -> list[str]:
+        errors = await super().validate_configuration()
+        errors.extend(self.validate_service_url(self.settings.packetstorm_api_url, "PACKETSTORM_API_URL"))
+        return errors
+
+    async def execute(self, ctx: ExecutionContext) -> AdapterOutput:
+        self.require_credentials()
+        url_errors = self.validate_service_url(self.settings.packetstorm_api_url, "PACKETSTORM_API_URL")
+        if url_errors:
+            raise ConfigurationError("; ".join(url_errors))
+
+        term = str(ctx.params.get("query") or ctx.normalized_target).strip()
+        if ctx.operation == "cve_search":
+            term = _require_cve(term)
+        elif not term or len(term) > 200:
+            raise InputValidationError("Packet Storm query must be 1-200 characters")
+
+        area = "cve" if ctx.operation == "cve_search" else str(ctx.params.get("area") or "files").strip()
+        if area not in {"cve", "files", "advisories"}:
+            raise InputValidationError("Packet Storm area must be one of: cve, files, advisories")
+
+        headers = {
+            "Apisecret": self.credential("packetstorm_api_key") or "",
+            "Accept": "application/json",
+        }
+        response = await self.http.request(
+            "POST",
+            self.settings.packetstorm_api_url,
+            data={"area": area, "search": term, "format": "json"},
+            headers=headers,
+            expected_status=(200,),
+        )
+        payload, errors = parse_json_document(response.text)
+        records: list[dict[str, Any]] = []
+        if isinstance(payload, list):
+            records = [item for item in payload if isinstance(item, dict)]
+        elif isinstance(payload, dict):
+            for key in ("results", "files", "advisories", "data"):
+                raw = payload.get(key)
+                if isinstance(raw, list):
+                    records = [item for item in raw if isinstance(item, dict)]
+                    break
+
+        items = []
+        for rec in records[:200]:
+            title = redact_text(str(rec.get("title") or rec.get("name") or rec.get("id") or "Packet Storm Item"))
+            url = str(rec.get("url") or rec.get("link") or "")
+            items.append(
+                ctx.item(
+                    "exploit_reference",
+                    url or title,
+                    "packetstorm",
+                    attributes={
+                        "title": title,
+                        "url": url or None,
+                        "posted": rec.get("posted") or rec.get("date"),
+                        "author": rec.get("author"),
+                    },
+                )
+            )
+            for cve in as_list(rec.get("cves") or rec.get("cve")):
+                if isinstance(cve, str) and cve.upper().startswith("CVE-"):
+                    items.append(ctx.item("cve", cve.upper(), "packetstorm"))
+        return AdapterOutput(items=items, errors=errors)

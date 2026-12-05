@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from wirefox.core.context import ExecutionContext
 from wirefox.core.errors import InputValidationError
@@ -16,12 +17,21 @@ from wirefox.core.permissions import (
     VULN_SCAN,
     WEB_CRAWL,
 )
-from wirefox.integrations.adapters._util import parse_json_document, parse_json_lines, safe_float
+from wirefox.integrations.adapters._util import (
+    bounded_int,
+    parse_json_document,
+    parse_json_lines,
+    safe_float,
+    safe_int,
+    validate_cli_token,
+    validated_local_path,
+)
 from wirefox.integrations.base import AdapterOutput, OperationSpec, ToolSpec
 from wirefox.integrations.cli import CLIAdapter
 from wirefox.schemas.common import SafetyClass
 
 _CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.IGNORECASE)
+_WPSCAN_ENUM_MODES = frozenset({"vp", "ap", "p", "vt", "at", "t", "tt", "cb", "dbe", "u", "m"})
 
 
 def _severity_from_score(score: float | None) -> str:
@@ -250,6 +260,7 @@ class Wafw00fAdapter(CLIAdapter):
 
 
 class FfufAdapter(CLIAdapter):
+    scoped_path_params = (("wordlist", "path"),)
     spec = ToolSpec(
         key="ffuf",
         name="ffuf",
@@ -283,15 +294,24 @@ class FfufAdapter(CLIAdapter):
             target = target.rstrip("/") + "/FUZZ"
         wordlist = ctx.params.get("wordlist")
         if wordlist:
-            path = Path(str(wordlist)).expanduser().resolve()
-            if not path.is_file():
-                raise InputValidationError(f"wordlist not found: {path}")
+            path = validated_local_path(wordlist, require_file=True)
             if path.stat().st_size > 20 * 1024 * 1024:
                 raise InputValidationError("wordlist exceeds the 20 MiB limit")
         else:
             path = Path(__file__).resolve().parents[2] / "data" / "wordlists" / "common.txt"
             if not path.is_file():
                 raise InputValidationError("bundled wordlist is missing; provide `wordlist`")
+        rate_limit = bounded_int(ctx.params.get("rate_limit"), "rate_limit", default=20, minimum=1, maximum=1000)
+        threads = bounded_int(ctx.params.get("threads"), "threads", default=10, minimum=1, maximum=100)
+        req_timeout = bounded_int(
+            ctx.params.get("request_timeout"), "request_timeout", default=10, minimum=1, maximum=60
+        )
+        match_codes = validate_cli_token(
+            ctx.params.get("match_codes") or "200,204,301,302,307,401,403,405",
+            "match_codes",
+            pattern=re.compile(r"[0-9][0-9,]{0,59}"),
+            max_length=60,
+        )
         argv = [
             self.binary_path or "ffuf",
             "-u",
@@ -303,20 +323,23 @@ class FfufAdapter(CLIAdapter):
             "-o",
             str(ctx.workdir / "ffuf.json"),
             "-rate",
-            str(max(1, min(int(ctx.params.get("rate_limit") or 20), 1000))),
+            str(rate_limit),
             "-t",
-            str(max(1, min(int(ctx.params.get("threads") or 10), 100))),
+            str(threads),
             "-timeout",
-            str(max(1, min(int(ctx.params.get("request_timeout") or 10), 60))),
+            str(req_timeout),
             "-mc",
-            str(ctx.params.get("match_codes") or "200,204,301,302,307,401,403,405"),
+            match_codes,
             "-noninteractive",
             "-s",
         ]
         if ctx.params.get("extensions"):
-            extensions = str(ctx.params["extensions"])
-            if not re.fullmatch(r"[A-Za-z0-9,._-]{1,100}", extensions):
-                raise InputValidationError("invalid extension list")
+            extensions = validate_cli_token(
+                ctx.params["extensions"],
+                "extensions",
+                pattern=re.compile(r"[A-Za-z0-9._][A-Za-z0-9,._-]{0,99}"),
+                max_length=100,
+            )
             argv += ["-e", extensions]
         return argv
 
@@ -403,24 +426,35 @@ class NucleiAdapter(CLIAdapter):
             "1",
         ]
         if params.get("severities"):
-            severities = str(params["severities"]).lower()
-            if not re.fullmatch(r"[a-z,]+", severities):
-                raise InputValidationError("invalid severity list")
+            severities = validate_cli_token(
+                str(params["severities"]).lower(),
+                "severities",
+                pattern=re.compile(r"[a-z][a-z,]*"),
+                max_length=80,
+            )
             argv += ["-severity", severities]
         if params.get("tags"):
-            tags = str(params["tags"])
-            if not re.fullmatch(r"[A-Za-z0-9,._-]+", tags):
-                raise InputValidationError("invalid tag list")
+            tags = validate_cli_token(
+                params["tags"],
+                "tags",
+                pattern=re.compile(r"[A-Za-z0-9_][A-Za-z0-9,._-]*"),
+                max_length=200,
+            )
             argv += ["-tags", tags]
         if params.get("templates"):
-            templates = str(params["templates"])
-            if not re.fullmatch(r"[A-Za-z0-9,._/-]+", templates):
-                raise InputValidationError("invalid template list")
+            templates = validate_cli_token(
+                params["templates"],
+                "templates",
+                pattern=re.compile(r"[A-Za-z0-9._][A-Za-z0-9,._/-]*"),
+                max_length=200,
+            )
+            if ".." in templates or templates.startswith(("/", "\\")):
+                raise InputValidationError("Nuclei template identifier must be relative without '..'")
             argv += ["-t", templates]
         if params.get("headers"):
-            headers = str(params["headers"])
-            if "\n" in headers or "\r" in headers:
-                raise InputValidationError("header values must be a single line")
+            headers = validate_cli_token(params["headers"], "headers", max_length=500)
+            if ":" not in headers or not headers.split(":", 1)[0].strip():
+                raise InputValidationError("header value must follow 'Name: value' format")
             argv += ["-H", headers]
         return argv
 
@@ -604,6 +638,11 @@ class WpscanAdapter(CLIAdapter):
     )
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
+        max_time = bounded_int(ctx.params.get("max_time"), "max_time", default=600, minimum=60, maximum=3600)
+        enum_raw = str(ctx.params.get("enumerate") or "vp,vt,u").lower()
+        enum_tokens = [tok.strip() for tok in enum_raw.split(",") if tok.strip()]
+        if not enum_tokens or any(tok not in _WPSCAN_ENUM_MODES for tok in enum_tokens):
+            raise InputValidationError(f"unsupported WPScan enumerate mode: {enum_raw!r}")
         return [
             self.binary_path or "wpscan",
             "--url",
@@ -616,9 +655,9 @@ class WpscanAdapter(CLIAdapter):
             "--random-user-agent",
             "--disable-tls-checks",
             "--max-scan-duration",
-            str(max(60, min(int(ctx.params.get("max_time") or 600), 3600))),
+            str(max_time),
             "--enumerate",
-            str(ctx.params.get("enumerate") or "vp,vt,u"),
+            ",".join(enum_tokens),
             "--plugins-detection",
             "passive",
         ]
@@ -669,7 +708,20 @@ class WpscanAdapter(CLIAdapter):
                 continue
             title = str(vuln.get("title") or "WordPress vulnerability")
             score = safe_float((vuln.get("cvss") or {}).get("score"))
-            cves = [str(cve) for cve in (vuln.get("cve") or []) if cve]
+            raw_refs = vuln.get("references")
+            refs: dict[str, Any] = raw_refs if isinstance(raw_refs, dict) else {}
+            raw_cves = vuln.get("cve") or refs.get("cve") or []
+            if isinstance(raw_cves, str):
+                raw_cves = [raw_cves]
+            cves: list[str] = []
+            for raw_cve in raw_cves:
+                token = str(raw_cve or "").strip().upper()
+                if not token:
+                    continue
+                if token.startswith("CVE-"):
+                    cves.append(token)
+                elif re.fullmatch(r"\d{4}-\d{4,7}", token):
+                    cves.append(f"CVE-{token}")
             findings.append(
                 ctx.finding(
                     title=f"WPScan: {component} - {title}",
@@ -777,4 +829,143 @@ class TestsslAdapter(CLIAdapter):
                     attributes={"testssl_id": record.get("id"), "severity": severity_text},
                 )
             )
+        return AdapterOutput(items=items, findings=findings, errors=errors)
+
+
+class SslyzeAdapter(CLIAdapter):
+    spec = ToolSpec(
+        key="sslyze",
+        name="SSLyze",
+        module="web",
+        description="Structured TLS/SSL configuration and certificate analysis via SSLyze JSON output.",
+        execution="cli",
+        safety=SafetyClass.ACTIVE,
+        binary="sslyze",
+        version_args=("--version",),
+        install_hint="pipx install sslyze",
+        docs_url="https://nabla-c0d3.github.io/sslyze/documentation/",
+        license="LGPL-3.0",
+        verification="fixture_tested",
+        target_kinds=("domain", "url", "ip"),
+        operations={
+            "tls_assessment": OperationSpec(
+                name="tls_assessment",
+                description="Inspect TLS protocols, cipher suites, certificates and TLS vulnerabilities.",
+                method=TLS_ASSESSMENT,
+                safety=SafetyClass.ACTIVE,
+                result_types=("tls_finding", "finding", "certificate"),
+                timeout_seconds=600,
+            )
+        },
+    )
+
+    def build_argv(self, ctx: ExecutionContext) -> list[str]:
+        target = ctx.normalized_target
+        port = safe_int(ctx.params.get("port"))
+        if target.startswith(("http://", "https://")):
+            parts = urlsplit(target)
+            host = parts.hostname or target
+            port = port or parts.port or (443 if parts.scheme == "https" else 80)
+        else:
+            host = target
+            port = port or 443
+        if not 1 <= port <= 65535:
+            raise InputValidationError("TLS target port out of range")
+        return [
+            self.binary_path or "sslyze",
+            f"--json_out={ctx.workdir / 'sslyze.json'}",
+            f"{host}:{port}",
+        ]
+
+    def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
+        report_path = ctx.workdir / "sslyze.json"
+        if not report_path.exists():
+            return AdapterOutput(errors=["sslyze did not produce sslyze.json"])
+        payload, errors = parse_json_document(report_path.read_text(encoding="utf-8", errors="replace"))
+        if not isinstance(payload, dict):
+            return AdapterOutput(errors=errors or ["unexpected SSLyze JSON shape"])
+
+        items = []
+        findings = []
+        deprecated = (
+            ("ssl_2_0_cipher_suites", "SSL 2.0", "high"),
+            ("ssl_3_0_cipher_suites", "SSL 3.0", "high"),
+            ("tls_1_0_cipher_suites", "TLS 1.0", "medium"),
+            ("tls_1_1_cipher_suites", "TLS 1.1", "low"),
+        )
+        for server_result in payload.get("server_scan_results") or []:
+            if not isinstance(server_result, dict):
+                continue
+            loc = server_result.get("server_location") or {}
+            host = f"{loc.get('hostname') or ctx.normalized_target}:{loc.get('port') or 443}"
+            scan_res = server_result.get("scan_result") or {}
+
+            cert_info = (scan_res.get("certificate_info") or {}).get("result") or {}
+            for dep in cert_info.get("certificate_deployments") or []:
+                chain = (dep or {}).get("received_certificate_chain") or []
+                if chain and isinstance(chain[0], dict):
+                    leaf = chain[0]
+                    subject = str((leaf.get("subject") or {}).get("rfc4514_string") or host)
+                    fp = leaf.get("fingerprint_sha256")
+                    items.append(
+                        ctx.item(
+                            "certificate",
+                            subject,
+                            "sslyze",
+                            attributes={
+                                "fingerprint_sha256": fp,
+                                "not_valid_after": leaf.get("not_valid_after"),
+                                "not_valid_before": leaf.get("not_valid_before"),
+                                "names": [loc.get("hostname")] if loc.get("hostname") else [],
+                            },
+                        )
+                    )
+
+            for key, label, sev in deprecated:
+                suite_res = (scan_res.get(key) or {}).get("result") or {}
+                accepted = suite_res.get("accepted_cipher_suites") or []
+                if accepted:
+                    items.append(
+                        ctx.item(
+                            "tls_finding",
+                            f"{label} accepted on {host}",
+                            "sslyze",
+                            attributes={"protocol": label, "cipher_count": len(accepted)},
+                        )
+                    )
+                    findings.append(
+                        ctx.finding(
+                            title=f"Deprecated TLS protocol supported: {label}",
+                            severity=normalize_severity(sev),
+                            description=f"{host} accepted {len(accepted)} cipher suite(s) over {label}.",
+                            endpoint=host,
+                            remediation=f"Disable {label} and allow only TLS 1.2+ with modern AEAD ciphers.",
+                            attributes={"protocol": label, "cipher_count": len(accepted)},
+                        )
+                    )
+
+            heartbleed = (scan_res.get("heartbleed") or {}).get("result") or {}
+            if heartbleed.get("is_vulnerable_to_heartbleed"):
+                findings.append(
+                    ctx.finding(
+                        title="OpenSSL Heartbleed vulnerability detected",
+                        severity="critical",
+                        description=f"{host} reported vulnerable to Heartbleed (CVE-2014-0160).",
+                        endpoint=host,
+                        cve_ids=["CVE-2014-0160"],
+                    )
+                )
+
+            ccs = (scan_res.get("openssl_ccs_injection") or {}).get("result") or {}
+            if ccs.get("is_vulnerable_to_ccs_injection"):
+                findings.append(
+                    ctx.finding(
+                        title="OpenSSL CCS injection vulnerability detected",
+                        severity="high",
+                        description=f"{host} reported vulnerable to OpenSSL CCS injection (CVE-2014-0224).",
+                        endpoint=host,
+                        cve_ids=["CVE-2014-0224"],
+                    )
+                )
+
         return AdapterOutput(items=items, findings=findings, errors=errors)

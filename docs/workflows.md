@@ -9,6 +9,7 @@ WireFox workflows run a fixed sequence of registered tool operations in the back
 | `passive_recon` | Passive subdomain, certificate, DNS and historical-URL collection | Subfinder → crt.sh → Wayback → DNS (fan-out) → HTTP probe (fan-out) |
 | `web_assessment` | HTTP fingerprinting, crawling, TLS review and a Nuclei scan | httpx → Katana → testssl.sh → Nuclei (approval) |
 | `web_content` | HTTP probing, technology fingerprinting and bounded content discovery | httpx → WhatWeb → ffuf (approval) |
+| `sbom_supply_chain` | Software Bill of Materials generation, vulnerability matching and secret checks | Syft → Grype (`sbom_evidence_id`) → OSV-Scanner (`sbom_evidence_id`) → detect-secrets |
 
 List the authoritative definitions at runtime:
 

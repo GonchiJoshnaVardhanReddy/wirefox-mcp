@@ -41,10 +41,10 @@ Most "AI pentest" wrappers let the model decide what is in scope, approve its ow
 | Execution | argv-only subprocesses, timeouts, output caps, process-tree kill, concurrency and token-bucket rate limits |
 | Evidence | SHA-256 verified raw output and tool artifacts |
 | Normalization | Typed `NormalizedResult`, findings, assets, relations, audit records |
-| Workflows | Passive recon, web assessment, web content discovery with approval pauses |
-| Reporting | Markdown and JSON reports from persisted data only |
-| Integrations | Passive CLI/API OSINT, DNS, port/service discovery, HTTP probing, web crawling, vulnerability scanning, code/container/cloud posture, vulnerability intelligence, DAST, and manual handoffs |
-| Burp Suite | Local Burp MCP Server BApp integration for scoped proxy/WebSocket history, one explicit HTTP/1.1 request, Repeater tabs and encoders. No Scanner/Collaborator claims |
+| Workflows | `passive_recon`, `web_assessment`, `web_content` and `sbom_supply_chain` pipelines with approval pauses and SHA-256 SBOM artifact staging |
+| Reporting | Markdown, JSON and SARIF reports from persisted data only; finding correlation and prioritization helpers |
+| Integrations | 186 catalogue entries (123 executable across CLI/API/library/MCP, 63 manual handoffs): passive/active recon, web & API testing, code/SBOM/supply-chain/IaC, Active Directory, cloud, network/PCAP/IDS, mobile/RE, vulnerability intel and reporting |
+| Burp & Caido | Local Burp Suite MCP (`burp_suite`) and strictly read-only Caido MCP (`caido_mcp`) integrations with scope post-filtering, explicit allowlists and secret redaction |
 
 ## Safety model
 
@@ -188,7 +188,7 @@ Execution and results:
 - `workflow_definitions`, `workflow_start`, `workflow_status`, `workflow_list`, `workflow_resume`, `workflow_cancel`
 - `emergency_stop`, `audit_list`
 
-Resources: `wirefox://governance`, `wirefox://integrations`, `wirefox://engagements`, `wirefox://engagement/{id}/summary`, `wirefox://docs/operating-rules`, `wirefox://docs/quickstart`.
+Resources: `wirefox://governance`, `wirefox://integrations`, `wirefox://engagements`, `wirefox://engagement/{id}/summary`, `wirefox://docs/operating-rules`, `wirefox://docs/quickstart`, `wirefox://standards`.
 
 Prompts: `authorized_assessment_plan`, `intrusive_validation_review`, `findings_triage`, `client_report_outline`.
 
@@ -196,19 +196,20 @@ Prompts: `authorized_assessment_plan`, `intrusive_validation_review`, `findings_
 
 The authoritative matrix is [docs/integrations.md](docs/integrations.md). Summary:
 
-**Implemented and executable** (subject to installation/credentials):
+**Implemented and executable** (123 integrations across 14 modules; subject to installation/credentials):
 
-- Passive CLI: Subfinder, Amass, theHarvester, gau, waybackurls, whois, Maigret, Sherlock
-- Passive API: crt.sh, Shodan, Censys, VirusTotal, URLScan, SecurityTrails, AlienVault OTX, GreyNoise, HIBP, GitHub, Common Crawl, FOFA, ZoomEye, Wayback CDX
-- DNS: dnspython resolver
-- Active network/web: Nmap, Naabu, Masscan, RustScan, httpx, dnsx, Katana, WhatWeb, Wafw00f
-- Intrusive web: ffuf, Nuclei, Nikto, WPScan, testssl.sh
-- Code/container/cloud: Trivy, Semgrep, Gitleaks, Prowler, kube-bench
-- Vulnerability intelligence: NVD, CISA KEV, FIRST EPSS, SearchSploit, SonarQube, Dependency-Track, NetBox
-- DAST: OWASP ZAP (spider, alerts, approved active scan)
-- Local MCP integration: Burp Suite MCP (`burp_suite`) for scoped traffic analysis, one approved HTTP/1.1 request, Repeater tabs and encoders. See [Burp Suite Community](docs/burp-community.md)
+- Active & passive reconnaissance: dnsrecon, Fierce, dnsgen, gotator, MassDNS, Gowitness, EyeWitness, Subfinder, OWASP Amass, theHarvester, gau, waybackurls, ParamSpider, whois, Maigret, Sherlock, crt.sh, Shodan, Censys, VirusTotal, URLScan, SecurityTrails, AlienVault OTX, GreyNoise, HIBP, GitHub (Code & Security Advisories), Common Crawl, FOFA, ZoomEye, Wayback CDX, dnspython
+- Web & API discovery/testing: Dirsearch, Feroxbuster, Gobuster, Wappalyzer, Arjun, Kiterunner, LinkFinder, xnLinkFinder, Hakrawler, GoSpider, SecretFinder, subjs, ffuf, httpx, dnsx, Katana, WhatWeb, Wafw00f, Nuclei, Nikto, WPScan, Dalfox, JWT Tool, Schemathesis, RESTler, Postman, Interactsh, mitmproxy, testssl.sh, SSLyze, OWASP ZAP
+- Local MCP integrations: Burp Suite MCP (`burp_suite`, see [Burp Suite Community](docs/burp-community.md)) and strictly read-only Caido MCP (`caido_mcp`, see [Caido MCP](docs/caido-mcp.md))
+- Code, SBOM, supply-chain & IaC: Syft, Grype, OSV-Scanner, OWASP Dependency-Check, Dockle, CodeQL, Bandit, gosec, Brakeman, detect-secrets, TruffleHog, OpenSSF Scorecard, Checkov, KICS, Kubescape, Lynis, Trivy, Semgrep, Gitleaks, Prowler, kube-bench, SonarQube, Dependency-Track
+- Active Directory & Cloud posture: SharpHound, BloodHound.py, enum4linux-ng, ldapsearch, SmbMap, smbclient, Cloudsplaining, Steampipe, ROADtools, AzureHound, GCPBucketBrute, MicroBurst
+- Network traffic, IDS & local discovery: TShark/Wireshark, tcpdump, Zeek, Suricata, Snort, Netdiscover, arp-scan (live capture requires mandatory explicit `interface:<name>` authorization)
+- Mobile, reverse engineering & reporting: ADB (read-only), Drozer (strict allowlisted batch inspection), Ghidra headless, Cartography (reuses WireFox Neo4j), Faraday, Dradis (device operations require mandatory explicit `device:<serial>` authorization)
+- Vulnerability intelligence: NIST NVD, CISA KEV, FIRST EPSS, OSV API, SearchSploit/Exploit-DB, Packet Storm (`API_KEY_REQUIRED` when key omitted), NetBox
 
-**Manual handoff only** (never executed): Metasploit, Cobalt Strike, Sliver, Empire, BeEF, sqlmap, Commix, ysoserial, Mimikatz, Impacket, Responder, NetExec, BloodHound, Rubeus, Certipy, Hashcat, John, Hydra, Medusa, Kerbrute, Chisel, Ligolo-ng, sshuttle, ProxyChains, Aircrack-ng, Kismet, Reaver, Wifite, BetterCAP, TShark, GoPhish, Evilginx, MobSF, Apktool, JADX, Frida, Objection, Burp Enterprise, Nessus, Qualys, Rapid7 InsightVM, OpenVAS/Greenbone, Acunetix, Invicti, DefectDojo, Vulners, Maltego, SpiderFoot, Recon-ng, ScoutSuite, Pacu, CloudFox.
+**Manual handoff only** (63 entries, `ToolState.MANUAL`; never executed): Metasploit, Cobalt Strike, Sliver, Empire, BeEF, sqlmap, Commix, ysoserial, Mimikatz, Impacket, Responder, NetExec, BloodHound, Rubeus, Certipy, Purple Knight, PingCastle, Sysinternals, Hashcat, John, Hydra, Medusa, Kerbrute, Chisel, Ligolo-ng, sshuttle, ProxyChains, Aircrack-ng, Kismet, Reaver, Wifite, BetterCAP, Ettercap, GoPhish, Evilginx, MobSF, Apktool, JADX, Frida, Objection, Burp Enterprise, InQL, HTTP Request Smuggler, Autorize, Param Miner, XSStrike, GraphQLmap, RouterSploit, Nessus, Qualys, Rapid7 InsightVM, OpenVAS/Greenbone, Acunetix, Invicti, DefectDojo, Vulners, Maltego, SpiderFoot, Recon-ng, ScoutSuite, CloudMapper, Pacu, CloudFox.
+
+See [Installation](docs/installation.md) and [`scripts/install/`](scripts/install/README.md) for opt-in external tool setup scripts.
 
 **Required but not implemented here** (see docs): licensed platform APIs that require tenant-specific contracts, hardware/RF workflows, and any exploitation/persistence/evasion capability. Nothing is faked; unsupported requests return an explicit failure.
 
@@ -227,14 +228,19 @@ Tests mock subprocesses and HTTP services; they do not require external security
 
 - [Architecture](docs/architecture.md)
 - [Safety and governance](docs/safety.md)
+- [Installation](docs/installation.md)
 - [Configuration](docs/configuration.md)
 - [Integrations](docs/integrations.md)
 - [Burp Suite Community](docs/burp-community.md)
+- [Caido MCP](docs/caido-mcp.md)
 - [Tools reference](docs/tools.md)
 - [All tool names](docs/tool-names.md)
 - [Workflows](docs/workflows.md)
 - [Evidence and reporting](docs/evidence-and-reporting.md)
 - [Deployment](docs/deployment.md)
+- [Security audit](docs/security-audit.md)
+- [Integration verification matrix](docs/integration-verification-matrix.md)
+- [Validation report](docs/validation-report.md)
 - [Development](docs/development.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Legal and ethics](docs/legal-and-ethics.md)
@@ -245,7 +251,7 @@ Tests mock subprocesses and HTTP services; they do not require external security
 - Tool output schemas change between versions; parsers are defensive and surface parse errors instead of inventing data.
 - Neo4j is optional. When unavailable, SQL remains authoritative and graph-only views return empty results with an explanation.
 - Manual integrations require an operator. WireFox will not automate exploitation, credential access, persistence or evasion.
-- The Burp Suite MCP adapter is covered by mocked tests only. Live interoperability with a specific Burp/BApp version is unverified until you test it in your environment.
+- The Burp Suite MCP (`burp_suite`) and Caido MCP (`caido_mcp`) adapters are covered by mocked tests only. Live interoperability with a specific Burp/Caido version is unverified until you test it in your environment.
 - You remain responsible for written authorization, laws, rules of engagement and target safety.
 
 ## License

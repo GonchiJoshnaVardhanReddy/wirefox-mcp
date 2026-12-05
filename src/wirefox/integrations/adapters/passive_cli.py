@@ -9,9 +9,13 @@ from typing import Any
 from wirefox.core.context import ExecutionContext
 from wirefox.core.permissions import PASSIVE_OSINT
 from wirefox.integrations.adapters._util import (
+    bounded_int,
     extract_urls,
+    is_candidate_host_in_scope,
+    is_candidate_url_in_scope,
     looks_like_domain,
     parse_json_lines,
+    validate_cli_token,
 )
 from wirefox.integrations.base import AdapterOutput, OperationSpec, ToolSpec
 from wirefox.integrations.cli import CLIAdapter
@@ -55,11 +59,14 @@ class SubfinderAdapter(CLIAdapter):
         if params.get("recursive"):
             argv.append("-recursive")
         if params.get("timeout"):
-            argv += ["-timeout", str(max(1, int(params["timeout"])))]
+            timeout_sec = bounded_int(params["timeout"], "timeout", default=30, minimum=1, maximum=300)
+            argv += ["-timeout", str(timeout_sec)]
         if params.get("rate_limit"):
-            argv += ["-rl", str(max(1, int(params["rate_limit"])))]
+            rl = bounded_int(params["rate_limit"], "rate_limit", default=100, minimum=1, maximum=10000)
+            argv += ["-rl", str(rl)]
         if params.get("max_time"):
-            argv += ["-max-time", str(max(1, int(params["max_time"])))]
+            mt = bounded_int(params["max_time"], "max_time", default=10, minimum=1, maximum=120)
+            argv += ["-max-time", str(mt)]
         return argv
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
@@ -69,10 +76,13 @@ class SubfinderAdapter(CLIAdapter):
             host = record.get("host") or record.get("input")
             if not host:
                 continue
+            clean_host = str(host).strip().lower()
+            if not is_candidate_host_in_scope(clean_host, ctx.engagement):
+                continue
             items.append(
                 ctx.item(
                     "subdomain",
-                    str(host).strip().lower(),
+                    clean_host,
                     "subfinder",
                     attributes={
                         "discovery_source": record.get("source"),
@@ -83,9 +93,9 @@ class SubfinderAdapter(CLIAdapter):
             )
         if not records:
             for line in output.stdout.splitlines():
-                candidate = line.strip()
-                if looks_like_domain(candidate):
-                    items.append(ctx.item("subdomain", candidate.lower(), "subfinder"))
+                candidate = line.strip().lower()
+                if looks_like_domain(candidate) and is_candidate_host_in_scope(candidate, ctx.engagement):
+                    items.append(ctx.item("subdomain", candidate, "subfinder"))
         return AdapterOutput(items=items, errors=errors)
 
 
@@ -131,7 +141,7 @@ class AmassAdapter(CLIAdapter):
         ]
         minutes = ctx.params.get("timeout_minutes")
         if minutes:
-            argv += ["-timeout", str(max(1, int(minutes)))]
+            argv += ["-timeout", str(bounded_int(minutes, "timeout_minutes", default=15, minimum=1, maximum=120))]
         return argv
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
@@ -143,7 +153,8 @@ class AmassAdapter(CLIAdapter):
         items = []
         for record in records:
             name = record.get("name")
-            if name and looks_like_domain(str(name)):
+            name_in_scope = bool(name) and is_candidate_host_in_scope(str(name), ctx.engagement)
+            if name and looks_like_domain(str(name)) and name_in_scope:
                 items.append(
                     ctx.item(
                         "subdomain",
@@ -152,21 +163,22 @@ class AmassAdapter(CLIAdapter):
                         attributes={"sources": record.get("sources"), "tag": record.get("tag")},
                     )
                 )
-            for address in record.get("addresses") or []:
-                if isinstance(address, dict) and address.get("ip"):
-                    items.append(
-                        ctx.item(
-                            "ip",
-                            str(address["ip"]),
-                            "amass",
-                            attributes={
-                                "resolved_from": [str(name)] if name else [],
-                                "asn": address.get("asn"),
-                                "cidr": address.get("cidr"),
-                                "description": address.get("desc"),
-                            },
+            if not name or name_in_scope:
+                for address in record.get("addresses") or []:
+                    if isinstance(address, dict) and address.get("ip"):
+                        items.append(
+                            ctx.item(
+                                "ip",
+                                str(address["ip"]),
+                                "amass",
+                                attributes={
+                                    "resolved_from": [str(name)] if name else [],
+                                    "asn": address.get("asn"),
+                                    "cidr": address.get("cidr"),
+                                    "description": address.get("desc"),
+                                },
+                            )
                         )
-                    )
         return AdapterOutput(items=items, errors=errors)
 
 
@@ -198,8 +210,13 @@ class TheHarvesterAdapter(CLIAdapter):
     )
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
-        sources = str(ctx.params.get("sources") or "crtsh")
-        limit = max(1, min(int(ctx.params.get("limit") or 100), 5000))
+        sources = validate_cli_token(
+            ctx.params.get("sources") or "crtsh",
+            "sources",
+            pattern=re.compile(r"[A-Za-z0-9,_-]+"),
+            max_length=200,
+        )
+        limit = bounded_int(ctx.params.get("limit"), "limit", default=100, minimum=1, maximum=5000)
         return [
             self.binary_path or "theHarvester",
             "-d",
@@ -230,9 +247,10 @@ class TheHarvesterAdapter(CLIAdapter):
                     for host in record.get("hosts") or []:
                         host_text = str(host)
                         hostname, _, ip = host_text.partition(":")
-                        if looks_like_domain(hostname):
+                        host_allowed = is_candidate_host_in_scope(hostname, ctx.engagement)
+                        if looks_like_domain(hostname) and host_allowed:
                             items.append(ctx.item("subdomain", hostname.lower(), "theharvester"))
-                        if ip:
+                        if ip and host_allowed:
                             items.append(
                                 ctx.item("ip", ip, "theharvester", attributes={"resolved_from": [hostname]})
                             )
@@ -242,12 +260,13 @@ class TheHarvesterAdapter(CLIAdapter):
                         items.append(ctx.item("ip", str(ip), "theharvester"))
                     for key in ("urls", "interesting_urls"):
                         for url in record.get(key) or []:
-                            items.append(ctx.item("url", str(url), "theharvester"))
+                            if is_candidate_url_in_scope(url, ctx.engagement):
+                                items.append(ctx.item("url", str(url), "theharvester"))
         if not items:
             for line in output.stdout.splitlines():
-                candidate = line.strip()
-                if looks_like_domain(candidate):
-                    items.append(ctx.item("subdomain", candidate.lower(), "theharvester"))
+                candidate = line.strip().lower()
+                if looks_like_domain(candidate) and is_candidate_host_in_scope(candidate, ctx.engagement):
+                    items.append(ctx.item("subdomain", candidate, "theharvester"))
         return AdapterOutput(items=items, errors=errors)
 
 
@@ -279,19 +298,27 @@ class GauAdapter(CLIAdapter):
     )
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
+        threads = bounded_int(ctx.params.get("threads"), "threads", default=5, minimum=1, maximum=50)
+        timeout_sec = bounded_int(ctx.params.get("timeout"), "timeout", default=30, minimum=5, maximum=300)
         argv = [
             self.binary_path or "gau",
             "--threads",
-            str(max(1, min(int(ctx.params.get("threads") or 5), 50))),
+            str(threads),
             "--timeout",
-            str(max(5, min(int(ctx.params.get("timeout") or 30), 300))),
+            str(timeout_sec),
             "--retries",
             "2",
         ]
         if ctx.params.get("include_subdomains", True):
             argv.append("--subs")
         if ctx.params.get("providers"):
-            argv += ["--providers", str(ctx.params["providers"])]
+            providers = validate_cli_token(
+                ctx.params["providers"],
+                "providers",
+                pattern=re.compile(r"[A-Za-z0-9,_-]+"),
+                max_length=100,
+            )
+            argv += ["--providers", providers]
         argv.append(ctx.normalized_target)
         return argv
 
@@ -299,7 +326,7 @@ class GauAdapter(CLIAdapter):
         items = []
         for line in output.stdout.splitlines():
             url = line.strip()
-            if url.startswith(("http://", "https://")):
+            if url.startswith(("http://", "https://")) and is_candidate_url_in_scope(url, ctx.engagement):
                 items.append(ctx.item("url", url, "gau"))
         return AdapterOutput(items=items)
 
@@ -372,7 +399,8 @@ class WhoisAdapter(CLIAdapter):
     )
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
-        return [self.binary_path or "whois", ctx.normalized_target]
+        target = validate_cli_token(ctx.normalized_target, "target", max_length=255)
+        return [self.binary_path or "whois", target]
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
         fields: dict[str, list[str]] = {}

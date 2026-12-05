@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from typing import Any
 
 from wirefox.core.context import ExecutionContext
@@ -15,22 +14,27 @@ from wirefox.core.permissions import (
     EXPLOIT_INTEL,
     SOURCE_SCAN,
 )
-from wirefox.integrations.adapters._util import parse_json_document, safe_float, safe_int
+from wirefox.integrations.adapters._util import (
+    bounded_int,
+    parse_json_document,
+    safe_float,
+    safe_int,
+    validate_cli_token,
+    validated_local_path,
+)
 from wirefox.integrations.base import AdapterOutput, OperationSpec, ToolSpec
 from wirefox.integrations.cli import CLIAdapter
 from wirefox.schemas.common import SafetyClass
 
 _CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.IGNORECASE)
-
-
-def _validated_local_path(value: Any) -> Path:
-    path = Path(str(value)).expanduser().resolve()
-    if not path.exists():
-        raise InputValidationError(f"path does not exist: {path}")
-    return path
+_EDB_ID_RE = re.compile(r"^\d{1,10}$")
+_TRIVY_SCANNERS = frozenset({"vuln", "misconfig", "secret", "rbac", "license"})
+_PROWLER_SEVERITIES = frozenset({"critical", "high", "medium", "low", "informational"})
 
 
 class TrivyAdapter(CLIAdapter):
+    retain_raw_output = False
+    scoped_path_params = (("path", "path"),)
     spec = ToolSpec(
         key="trivy",
         name="Trivy",
@@ -71,6 +75,11 @@ class TrivyAdapter(CLIAdapter):
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
         params = ctx.params
+        raw_scanners = str(params.get("scanners") or "vuln,secret,misconfig").lower()
+        scanner_tokens = [s.strip() for s in raw_scanners.split(",") if s.strip()]
+        if not scanner_tokens or any(tok not in _TRIVY_SCANNERS for tok in scanner_tokens):
+            raise InputValidationError(f"invalid Trivy scanners list: {raw_scanners!r}")
+        timeout_sec = bounded_int(params.get("timeout"), "timeout", default=600, minimum=60, maximum=3600)
         argv = [
             self.binary_path or "trivy",
             "image" if ctx.operation == "image_scan" else "fs",
@@ -80,16 +89,16 @@ class TrivyAdapter(CLIAdapter):
             str(ctx.workdir / "trivy.json"),
             "--quiet",
             "--scanners",
-            str(params.get("scanners") or "vuln,secret,misconfig"),
+            ",".join(scanner_tokens),
             "--timeout",
-            f"{max(60, min(int(params.get('timeout') or 600), 3600))}s",
+            f"{timeout_sec}s",
         ]
         if ctx.operation == "image_scan":
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,300}", ctx.normalized_target):
                 raise InputValidationError("invalid container image reference")
             argv.append(ctx.normalized_target)
         else:
-            argv.append(str(_validated_local_path(ctx.params.get("path") or ctx.normalized_target)))
+            argv.append(str(validated_local_path(ctx.params.get("path") or ctx.normalized_target)))
         return argv
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
@@ -199,6 +208,8 @@ class TrivyAdapter(CLIAdapter):
 
 
 class SemgrepAdapter(CLIAdapter):
+    retain_raw_output = False
+    scoped_path_params = (("path", "path"),)
     spec = ToolSpec(
         key="semgrep",
         name="Semgrep",
@@ -228,10 +239,19 @@ class SemgrepAdapter(CLIAdapter):
     )
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
-        path = _validated_local_path(ctx.params.get("path") or ctx.normalized_target)
-        config = str(ctx.params.get("config") or "p/default")
-        if not re.fullmatch(r"[A-Za-z0-9._/:@-]{1,300}", config):
-            raise InputValidationError("invalid Semgrep config reference")
+        path = validated_local_path(ctx.params.get("path") or ctx.normalized_target)
+        config = validate_cli_token(
+            ctx.params.get("config") or "p/default",
+            "config",
+            pattern=re.compile(r"[A-Za-z0-9._/:@-]{1,300}"),
+            max_length=300,
+        )
+        if config.lower().startswith(("http://", "https://")):
+            raise InputValidationError("remote HTTP Semgrep config URLs are disabled when network=False")
+        rule_timeout = bounded_int(ctx.params.get("rule_timeout"), "rule_timeout", default=30, minimum=10, maximum=300)
+        max_bytes = bounded_int(
+            ctx.params.get("max_target_bytes"), "max_target_bytes", default=5_000_000, minimum=1024, maximum=50_000_000
+        )
         argv = [
             self.binary_path or "semgrep",
             "scan",
@@ -241,9 +261,9 @@ class SemgrepAdapter(CLIAdapter):
             "--config",
             config,
             "--timeout",
-            str(max(10, min(int(ctx.params.get("rule_timeout") or 30), 300))),
+            str(rule_timeout),
             "--max-target-bytes",
-            str(max(1024, min(int(ctx.params.get("max_target_bytes") or 5_000_000), 50_000_000))),
+            str(max_bytes),
             "--quiet",
             "--disable-version-check",
             "--metrics",
@@ -308,6 +328,8 @@ class SemgrepAdapter(CLIAdapter):
 
 
 class GitleaksAdapter(CLIAdapter):
+    retain_raw_output = False
+    scoped_path_params = (("path", "path"),)
     spec = ToolSpec(
         key="gitleaks",
         name="Gitleaks",
@@ -337,7 +359,7 @@ class GitleaksAdapter(CLIAdapter):
     )
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
-        path = _validated_local_path(ctx.params.get("path") or ctx.normalized_target)
+        path = validated_local_path(ctx.params.get("path") or ctx.normalized_target)
         return [
             self.binary_path or "gitleaks",
             "detect",
@@ -420,7 +442,7 @@ class SearchSploitAdapter(CLIAdapter):
         install_hint="apt install exploitdb  # or git clone exploitdb",
         docs_url="https://www.exploit-db.com/searchsploit",
         license="GPL-2.0",
-        verification="template",
+        verification="fixture_tested",
         target_kinds=("other", "domain"),
         operations={
             "exploit_search": OperationSpec(
@@ -432,15 +454,45 @@ class SearchSploitAdapter(CLIAdapter):
                 network=False,
                 timeout_seconds=120,
                 target_kinds=("other",),
-            )
+            ),
+            "cve_search": OperationSpec(
+                name="cve_search",
+                description="Search Exploit-DB entries matching a CVE identifier (--cve).",
+                method=EXPLOIT_INTEL,
+                safety=SafetyClass.PASSIVE,
+                result_types=("exploit_reference", "cve"),
+                network=False,
+                timeout_seconds=120,
+                target_kinds=("other",),
+            ),
+            "exploit_metadata": OperationSpec(
+                name="exploit_metadata",
+                description="Retrieve Exploit-DB metadata and reference URL for an EDB-ID without running code.",
+                method=EXPLOIT_INTEL,
+                safety=SafetyClass.PASSIVE,
+                result_types=("exploit_reference", "cve"),
+                network=False,
+                timeout_seconds=120,
+                target_kinds=("other",),
+            ),
         },
     )
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
-        query = str(ctx.params.get("query") or ctx.normalized_target)
-        if not query.strip() or len(query) > 300:
-            raise InputValidationError("exploit query must be between 1 and 300 characters")
-        return [self.binary_path or "searchsploit", "--json", query]
+        binary = self.binary_path or "searchsploit"
+        query = str(ctx.params.get("query") or ctx.normalized_target).strip()
+        if ctx.operation == "cve_search":
+            cve = query.upper()
+            if not _CVE_RE.fullmatch(cve):
+                raise InputValidationError("cve_search requires a valid CVE identifier (e.g. CVE-2024-1234)")
+            return [binary, "--cve", cve, "--json"]
+        if ctx.operation == "exploit_metadata":
+            edb_id = str(ctx.params.get("edb_id") or query).removeprefix("EDB-").strip()
+            if not _EDB_ID_RE.match(edb_id):
+                raise InputValidationError("exploit_metadata requires a numeric Exploit-DB ID")
+            return [binary, "--id", "-w", "--json", edb_id]
+        clean_query = validate_cli_token(query, "query", max_length=300)
+        return [binary, "--json", "--", clean_query]
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
         payload, errors = parse_json_document(output.stdout)
@@ -513,15 +565,24 @@ class ProwlerAdapter(CLIAdapter):
             "json-ocsf",
             "--output-directory",
             str(ctx.workdir / "prowler"),
-            "--quiet",
             "--no-banner",
         ]
         if ctx.params.get("profile"):
-            argv += ["--profile", str(ctx.params["profile"])[:100]]
+            profile = validate_cli_token(
+                ctx.params["profile"], "profile", pattern=re.compile(r"[A-Za-z0-9._-]+"), max_length=100
+            )
+            argv += ["--profile", profile]
         if ctx.params.get("region"):
-            argv += ["--region", str(ctx.params["region"])[:100]]
+            region = validate_cli_token(
+                ctx.params["region"], "region", pattern=re.compile(r"[A-Za-z0-9,-]+"), max_length=100
+            )
+            argv += ["-f", region]
         if ctx.params.get("severity"):
-            argv += ["--severity", str(ctx.params["severity"]).lower()]
+            raw_sev = str(ctx.params["severity"]).lower()
+            sev_tokens = [s.strip() for s in raw_sev.split(",") if s.strip()]
+            if not sev_tokens or any(tok not in _PROWLER_SEVERITIES for tok in sev_tokens):
+                raise InputValidationError(f"unsupported Prowler severity: {raw_sev!r}")
+            argv += ["--severity", ",".join(sev_tokens)]
         return argv
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
@@ -610,7 +671,13 @@ class KubeBenchAdapter(CLIAdapter):
             str(ctx.workdir / "kube-bench.json"),
         ]
         if ctx.params.get("benchmark"):
-            argv += ["--benchmark", str(ctx.params["benchmark"])[:50]]
+            benchmark = validate_cli_token(
+                ctx.params["benchmark"],
+                "benchmark",
+                pattern=re.compile(r"[A-Za-z0-9._-]+"),
+                max_length=50,
+            )
+            argv += ["--benchmark", benchmark]
         if ctx.params.get("job"):
             argv.append("--job")
         return argv

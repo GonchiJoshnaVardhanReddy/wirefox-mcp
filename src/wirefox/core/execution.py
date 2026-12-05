@@ -12,11 +12,13 @@ from wirefox.core.approval import ApprovalService
 from wirefox.core.audit import AuditService
 from wirefox.core.config import Settings
 from wirefox.core.context import ExecutionContext
+from wirefox.core.correlation import enrich_findings_from_items
 from wirefox.core.errors import (
     ApprovalInvalidError,
     ConfigurationError,
     ExecutionError,
     ExecutionTimeoutError,
+    InputValidationError,
     ToolNotReadyError,
     UnsupportedOperationError,
 )
@@ -26,7 +28,7 @@ from wirefox.core.normalizer import build_result
 from wirefox.core.permissions import approval_required
 from wirefox.core.rate_limit import RateLimiterRegistry
 from wirefox.core.registry import IntegrationRegistry
-from wirefox.core.sanitization import redact_value, safe_filename
+from wirefox.core.sanitization import redact_text, redact_value, safe_filename
 from wirefox.core.scope import ScopeEngine
 from wirefox.core.validation import TargetKind
 from wirefox.schemas.common import (
@@ -252,20 +254,23 @@ class ExecutionService:
                 },
             )
 
-        decision = await self.scope.validate(
-            engagement.id,
-            target,
-            op.method,
-            network=op.network,
-            resolve=op.network and op.safety in {SafetyClass.ACTIVE, SafetyClass.INTRUSIVE},
-            kind_hint=kind_hint,
-        )
+        try:
+            decision = await self.scope.validate(
+                engagement.id,
+                target,
+                op.method,
+                network=op.network,
+                resolve=op.network and op.safety in {SafetyClass.ACTIVE, SafetyClass.INTRUSIVE, SafetyClass.SENSITIVE},
+                kind_hint=kind_hint,
+            )
+        except InputValidationError as exc:
+            return await finish_failure(redact_text(str(exc)), exc.code, status=ScanStatus.DENIED)
         if not decision.allowed:
             await self.audit.record(
                 tool=tool,
                 operation=operation,
                 engagement_id=engagement.id,
-                target=target,
+                target=redact_text(target) if decision.target_kind == "other" else target,
                 params=safe_params,
                 session_id=session_id,
                 scope_allowed=False,
@@ -274,6 +279,27 @@ class ExecutionService:
             )
             return await finish_failure(
                 decision.reason, "SCOPE_DENIED", status=ScanStatus.DENIED, decision=decision
+            )
+
+        if (
+            self.settings.scope_required
+            and op.target_kinds
+            and decision.target_kind not in op.target_kinds
+            and "other" not in op.target_kinds
+        ):
+            denied = ScopeDecision(
+                allowed=False,
+                reason=(
+                    f"target kind {decision.target_kind!r} is not supported by {spec.key}/{op.name}; "
+                    f"expected {', '.join(op.target_kinds)}"
+                ),
+                engagement_id=engagement.id,
+                normalized_target=decision.normalized_target,
+                target_kind=decision.target_kind,
+                matched_rule="target_kind_mismatch",
+            )
+            return await finish_failure(
+                denied.reason, "SCOPE_DENIED", status=ScanStatus.DENIED, decision=denied
             )
 
         needs_approval = (
@@ -300,7 +326,7 @@ class ExecutionService:
                     },
                 )
             try:
-                await self.approvals.verify_and_consume(
+                await self.approvals.verify_only(
                     approval_id,
                     engagement_id=engagement.id,
                     tool=tool,
@@ -323,6 +349,37 @@ class ExecutionService:
                 metadata={"tool_status": report.model_dump(mode="json")},
             )
 
+        raw_rate = params.get("rate_limit")
+        if raw_rate is None or raw_rate == "":
+            rate = float(engagement.max_rps)
+        else:
+            try:
+                parsed_rate = float(raw_rate)
+            except (TypeError, ValueError):
+                return await finish_failure(
+                    "rate_limit must be a positive number",
+                    "INPUT_VALIDATION_ERROR",
+                    status=ScanStatus.DENIED,
+                    decision=decision,
+                )
+            if parsed_rate <= 0:
+                return await finish_failure(
+                    "rate_limit must be greater than zero",
+                    "INPUT_VALIDATION_ERROR",
+                    status=ScanStatus.DENIED,
+                    decision=decision,
+                )
+            rate = min(float(engagement.max_rps), parsed_rate)
+        try:
+            await self._rate_limits.acquire(engagement.id, max(0.01, rate))
+        except TimeoutError:
+            return await finish_failure(
+                "rate-limit wait exceeded the allowed time",
+                "RATE_LIMITED",
+                status=ScanStatus.FAILED,
+                decision=decision,
+            )
+
         sem = self._engagement_sems.get(engagement.id)
         if sem is None:
             sem = asyncio.Semaphore(max(1, min(engagement.max_concurrency, self.settings.max_concurrency)))
@@ -332,16 +389,6 @@ class ExecutionService:
         try:
             await sem.acquire()
             try:
-                rate = min(float(engagement.max_rps), float(params.get("rate_limit") or engagement.max_rps))
-                try:
-                    await self._rate_limits.acquire(engagement.id, max(0.01, rate))
-                except TimeoutError:
-                    return await finish_failure(
-                        "rate-limit wait exceeded the allowed time",
-                        "RATE_LIMITED",
-                        status=ScanStatus.FAILED,
-                        decision=decision,
-                    )
                 return await self._run_adapter(
                     adapter=adapter,
                     spec=spec,
@@ -353,6 +400,7 @@ class ExecutionService:
                     params=params,
                     safe_params=safe_params,
                     approval_id=approval_id,
+                    needs_approval=needs_approval,
                     session_id=session_id,
                     kind_hint=kind_hint,
                 )
@@ -374,19 +422,130 @@ class ExecutionService:
         params: dict[str, Any],
         safe_params: dict[str, Any],
         approval_id: str | None,
+        needs_approval: bool = False,
         session_id: str | None,
         kind_hint: TargetKind | None,
     ) -> NormalizedResult:
+        try:
+            rechecked = await self.scope.validate(
+                engagement.id,
+                target,
+                op.method,
+                network=op.network,
+                resolve=op.network and op.safety in {SafetyClass.ACTIVE, SafetyClass.INTRUSIVE, SafetyClass.SENSITIVE},
+                kind_hint=kind_hint,
+            )
+        except InputValidationError as exc:
+            return await self._failed_after_start(
+                spec=spec,
+                op=op,
+                scan=scan,
+                engagement=engagement,
+                decision=decision,
+                target=target,
+                params=safe_params,
+                approval_id=approval_id,
+                session_id=session_id,
+                message=redact_text(str(exc)),
+                code=exc.code,
+            )
+        if not rechecked.allowed:
+            return await self._failed_after_start(
+                spec=spec,
+                op=op,
+                scan=scan,
+                engagement=engagement,
+                decision=rechecked,
+                target=target,
+                params=safe_params,
+                approval_id=approval_id,
+                session_id=session_id,
+                message=rechecked.reason,
+                code="SCOPE_DENIED",
+            )
+        if needs_approval and approval_id:
+            try:
+                await self.approvals.verify_and_consume(
+                    approval_id,
+                    engagement_id=engagement.id,
+                    tool=spec.key,
+                    operation=op.name,
+                    target=target,
+                    params=params,
+                )
+            except ApprovalInvalidError as exc:
+                return await self._failed_after_start(
+                    spec=spec,
+                    op=op,
+                    scan=scan,
+                    engagement=engagement,
+                    decision=rechecked,
+                    target=target,
+                    params=safe_params,
+                    approval_id=approval_id,
+                    session_id=session_id,
+                    message=str(exc),
+                    code="APPROVAL_INVALID",
+                )
         workdir = self.settings.data_dir / "artifacts" / safe_filename(engagement.id) / scan.id
         workdir.mkdir(parents=True, exist_ok=True)
+        if spec.key in {"grype", "osv_scanner"} and params.get("sbom_evidence_id"):
+            evidence_id = str(params["sbom_evidence_id"])
+            engagement_evidence = await self.store.list_evidence(engagement.id, limit=1000)
+            ref = next((item for item in engagement_evidence if item.id == evidence_id), None)
+            if ref is None:
+                return await self._failed_after_start(
+                    spec=spec,
+                    op=op,
+                    scan=scan,
+                    engagement=engagement,
+                    decision=rechecked,
+                    target=target,
+                    params=safe_params,
+                    approval_id=approval_id,
+                    session_id=session_id,
+                    message=f"SBOM evidence not found in this engagement: {evidence_id}",
+                    code="NOT_FOUND",
+                )
+            if not await self.evidence.verify(ref):
+                return await self._failed_after_start(
+                    spec=spec,
+                    op=op,
+                    scan=scan,
+                    engagement=engagement,
+                    decision=rechecked,
+                    target=target,
+                    params=safe_params,
+                    approval_id=approval_id,
+                    session_id=session_id,
+                    message=f"SBOM evidence failed SHA-256 verification: {evidence_id}",
+                    code="EXECUTION_ERROR",
+                )
+            try:
+                sbom_bytes = await self.evidence.read(ref)
+            except Exception as exc:
+                return await self._failed_after_start(
+                    spec=spec,
+                    op=op,
+                    scan=scan,
+                    engagement=engagement,
+                    decision=rechecked,
+                    target=target,
+                    params=safe_params,
+                    approval_id=approval_id,
+                    session_id=session_id,
+                    message=redact_text(str(exc)),
+                    code="EXECUTION_ERROR",
+                )
+            (workdir / "input.sbom.json").write_bytes(sbom_bytes)
         ctx = ExecutionContext(
             settings=self.settings,
             engagement=engagement,
-            scope_decision=decision,
+            scope_decision=rechecked,
             tool=spec.key,
             operation=op.name,
             target=target,
-            normalized_target=decision.normalized_target,
+            normalized_target=rechecked.normalized_target,
             params=params,
             scan_id=scan.id,
             workdir=workdir,
@@ -441,6 +600,7 @@ class ExecutionService:
                 )
 
             output = await adapter.normalize_result(ctx, output)
+            output.findings = enrich_findings_from_items(output.findings, output.items)
             evidence_refs = []
             if output.raw_stdout or output.raw_stderr:
                 raw = (
@@ -478,14 +638,14 @@ class ExecutionService:
                 tool=spec.key,
                 module=spec.module,
                 operation=op.name,
-                target=target,
+                target=redact_text(target) if rechecked.target_kind == "other" else target,
                 scan_id=scan.id,
                 started_at=scan.started_at,
                 execution_mode=spec.safety.value,
                 scope_validated=True,
                 items=output.items,
                 findings=output.findings,
-                errors=output.errors,
+                errors=[redact_text(e) for e in output.errors],
                 evidence=evidence_refs,
                 metadata={
                     **output.metadata,
@@ -493,7 +653,7 @@ class ExecutionService:
                     "duration_ms": duration_ms,
                     "return_code": output.return_code,
                     "command": redact_value(output.command) if output.command else None,
-                    "scope_decision": decision.model_dump(mode="json"),
+                    "scope_decision": rechecked.model_dump(mode="json"),
                     "approval_id": approval_id,
                 },
             )
@@ -527,11 +687,11 @@ class ExecutionService:
                 tool=spec.key,
                 operation=op.name,
                 engagement_id=engagement.id,
-                target=target,
+                target=redact_text(target) if rechecked.target_kind == "other" else target,
                 params=safe_params,
                 session_id=session_id,
                 scope_allowed=True,
-                scope_reason=decision.reason,
+                scope_reason=rechecked.reason,
                 approval_id=approval_id,
                 return_code=output.return_code,
                 duration_ms=duration_ms,
@@ -558,18 +718,20 @@ class ExecutionService:
         message: str,
         code: str,
     ) -> NormalizedResult:
+        safe_msg = redact_text(message)
+        safe_target = redact_text(target) if decision.target_kind == "other" else target
         result = build_result(
             tool=spec.key,
             module=spec.module,
             operation=op.name,
-            target=target,
+            target=safe_target,
             scan_id=scan.id,
             started_at=scan.started_at,
             execution_mode=spec.safety.value,
             scope_validated=True,
             items=[],
             findings=[],
-            errors=[message],
+            errors=[safe_msg],
             metadata={"error_code": code, "scope_decision": decision.model_dump(mode="json")},
             success=False,
         )
@@ -578,19 +740,19 @@ class ExecutionService:
             status=ScanStatus.FAILED.value,
             completed_at=result.completed_at,
             summary=result.summary,
-            error=message[:4000],
+            error=safe_msg[:4000],
         )
         await self.audit.record(
             tool=spec.key,
             operation=op.name,
             engagement_id=engagement.id,
-            target=target,
+            target=safe_target,
             params=params,
             session_id=session_id,
             scope_allowed=True,
             scope_reason=decision.reason,
             approval_id=approval_id,
-            error=message[:4000],
+            error=safe_msg[:4000],
         )
         return result
 

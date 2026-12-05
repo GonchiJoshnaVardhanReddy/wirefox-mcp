@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, event, select, update
+from sqlalchemy import delete, event, inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -15,6 +16,7 @@ from wirefox.schemas.assets import Asset, AssetRelation
 from wirefox.schemas.common import (
     SEVERITY_ORDER,
     ApprovalRecord,
+    ApprovalStatus,
     AuditRecord,
     EvidenceRef,
     Finding,
@@ -51,6 +53,21 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _json_dict(value: Any) -> dict[str, list[str]]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(key): [str(entry) for entry in entries]
+        for key, entries in value.items()
+        if isinstance(entries, list)
+    }
+
+
 class SqlAlchemyStore:
     """One implementation for SQLite (default) and PostgreSQL (optional)."""
 
@@ -81,6 +98,25 @@ class SqlAlchemyStore:
     async def initialize(self) -> None:
         async with self.engine.begin() as conn:
             await conn.run_sync(metadata.create_all)
+            await conn.run_sync(self._migrate_schema)
+
+    @staticmethod
+    def _migrate_schema(connection: Any) -> None:
+        """Additive migrations for databases created before a schema change."""
+
+        inspector = inspect(connection)
+        if "engagements" not in inspector.get_table_names():
+            return
+        columns = {column["name"] for column in inspector.get_columns("engagements")}
+        if "authorized_targets" not in columns:
+            connection.execute(text("ALTER TABLE engagements ADD COLUMN authorized_targets JSON"))
+            connection.execute(
+                text(
+                    "UPDATE engagements SET authorized_targets = :empty "
+                    "WHERE authorized_targets IS NULL"
+                ),
+                {"empty": "{}"},
+            )
 
     async def close(self) -> None:
         await self.engine.dispose()
@@ -99,6 +135,7 @@ class SqlAlchemyStore:
                         excluded_ip_ranges=engagement.excluded_ip_ranges,
                         allowed_methods=engagement.allowed_methods,
                         disallowed_methods=engagement.disallowed_methods,
+                        authorized_targets=engagement.authorized_targets,
                         max_concurrency=engagement.max_concurrency,
                         max_rps=engagement.max_rps,
                         window_start=engagement.window_start,
@@ -146,6 +183,7 @@ class SqlAlchemyStore:
             excluded_ip_ranges=row["excluded_ip_ranges"] or [],
             allowed_methods=row["allowed_methods"] or [],
             disallowed_methods=row["disallowed_methods"] or [],
+            authorized_targets=_json_dict(row["authorized_targets"]),
             max_concurrency=row["max_concurrency"],
             max_rps=row["max_rps"],
             window_start=_aware(row["window_start"]),
@@ -531,6 +569,45 @@ class SqlAlchemyStore:
                     reason=record.reason,
                 )
             )
+
+    async def consume_approval(
+        self, approval_id: str, expected_fingerprint: str, now: datetime
+    ) -> tuple[str, ApprovalRecord | None]:
+        """Atomically verify and consume a single-use approval."""
+        now_utc = _aware(now) or _now()
+        async with self.engine.begin() as conn:
+            result = await conn.execute(
+                update(approvals)
+                .where(
+                    approvals.c.id == approval_id,
+                    approvals.c.status == ApprovalStatus.APPROVED.value,
+                    approvals.c.fingerprint == expected_fingerprint,
+                    approvals.c.expires_at.is_not(None),
+                    approvals.c.expires_at > now_utc,
+                )
+                .values(status=ApprovalStatus.CONSUMED.value)
+            )
+            if result.rowcount == 1:
+                row = (await conn.execute(select(approvals).where(approvals.c.id == approval_id))).first()
+                return "consumed", (self._row_to_approval(row._mapping) if row else None)
+
+            row = (await conn.execute(select(approvals).where(approvals.c.id == approval_id))).first()
+            if row is None:
+                return "not_found", None
+            rec = self._row_to_approval(row._mapping)
+            if rec.status.value != ApprovalStatus.APPROVED.value:
+                return "invalid_status", rec
+            if rec.expires_at is None or rec.expires_at <= now_utc:
+                await conn.execute(
+                    update(approvals)
+                    .where(approvals.c.id == approval_id, approvals.c.status == ApprovalStatus.APPROVED.value)
+                    .values(status=ApprovalStatus.EXPIRED.value)
+                )
+                rec.status = ApprovalStatus.EXPIRED
+                return "expired", rec
+            if rec.fingerprint != expected_fingerprint:
+                return "fingerprint_mismatch", rec
+            return "invalid_status", rec
 
     async def list_approvals(self, engagement_id: str | None = None, *, limit: int = 200) -> list[ApprovalRecord]:
         stmt = select(approvals).order_by(approvals.c.requested_at.desc()).limit(limit)

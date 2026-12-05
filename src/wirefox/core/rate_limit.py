@@ -37,9 +37,15 @@ class RateLimiterRegistry:
         self._lock = asyncio.Lock()
 
     async def acquire(self, key: str, rate: float) -> None:
+        safe_rate = max(0.001, float(rate))
         async with self._lock:
             bucket = self._buckets.get(key)
-            if bucket is None or abs(bucket.rate - rate) > 1e-9:
-                bucket = TokenBucket(rate)
+            if bucket is None:
+                bucket = TokenBucket(safe_rate)
                 self._buckets[key] = bucket
+            elif abs(bucket.rate - safe_rate) > 1e-9:
+                # Preserve existing token balance/debt instead of resetting to full capacity.
+                bucket.rate = safe_rate
+                bucket.capacity = max(1.0, safe_rate)
+                bucket.tokens = min(bucket.tokens, bucket.capacity)
         await bucket.acquire()

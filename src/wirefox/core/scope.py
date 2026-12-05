@@ -8,11 +8,14 @@ require the resolved target to remain inside the authorized ranges.
 from __future__ import annotations
 
 import ipaddress
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 
 from wirefox.core.config import Settings
 from wirefox.core.errors import NotFoundError
 from wirefox.core.validation import (
+    NormalizedTarget,
     TargetKind,
     is_private_or_reserved,
     normalize_target,
@@ -36,6 +39,23 @@ def _network_within(
     ) <= int(parent.broadcast_address)
 
 EMERGENCY_STOP_KEY = "emergency_stop"
+_MANDATORY_EXPLICIT_KINDS = frozenset({"interface", "device"})
+_BLOCKED_PRIVATE_CIDRS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("224.0.0.0/4"),
+    ipaddress.ip_network("240.0.0.0/4"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("ff00::/8"),
+)
 
 
 class ScopeEngine:
@@ -79,22 +99,16 @@ class ScopeEngine:
             return self._deny(engagement.id, target, engagement_denial[0], engagement_denial[1])
 
         normalized = normalize_target(target, kind_hint=kind_hint)
-        if not network:
-            return ScopeDecision(
-                allowed=True,
-                reason="engagement and method authorized; target is non-network",
-                engagement_id=engagement.id,
-                normalized_target=normalized.normalized,
-                target_kind=normalized.kind,
-                matched_rule=method,
-            )
-
         if normalized.kind in {"domain", "url"}:
             host = normalized.host or ""
             decision = self._check_host(engagement, host, normalized.normalized, normalized.kind)
             if not decision.allowed:
                 return decision
-            if resolve:
+            if engagement.authorized_targets.get(normalized.kind):
+                per_class = self._check_non_network_target(engagement, normalized, method)
+                if not per_class.allowed:
+                    return per_class
+            if network and resolve:
                 return await self._resolve_and_check(engagement, host, decision, normalized.kind)
             return decision
 
@@ -103,6 +117,9 @@ class ScopeEngine:
 
         if normalized.kind == "cidr":
             return self._check_cidr_target(engagement, normalized.normalized)
+
+        if not network or normalized.kind not in {"domain", "url", "ip", "cidr"}:
+            return self._check_non_network_target(engagement, normalized, method)
 
         return self._deny(engagement.id, target, f"unsupported network target kind: {normalized.kind}", "target_kind")
 
@@ -121,6 +138,133 @@ class ScopeEngine:
         if engagement.allowed_methods and method not in engagement.allowed_methods:
             return f"testing method not in engagement allow-list: {method}", "method_not_allowed"
         return None
+
+    def _check_non_network_target(
+        self, engagement: Engagement, normalized: NormalizedTarget, method: str
+    ) -> ScopeDecision:
+        """Enforce optional per-class authorization for local and logical targets.
+
+        Paths, repositories, images, packages, clusters, devices, interfaces,
+        PCAPs, cloud accounts/resources and AD domains are not network targets,
+        so domain/IP scope cannot authorize them. When an engagement lists
+        entries for the target's class, only those entries are allowed.
+        """
+
+        kind = normalized.kind
+        entries = engagement.authorized_targets.get(kind) or []
+        if kind in _MANDATORY_EXPLICIT_KINDS and ("*" in normalized.normalized or "?" in normalized.normalized):
+            return self._deny(
+                engagement.id,
+                normalized.normalized,
+                f"wildcards are not permitted for {kind} targets",
+                "wildcard_denied",
+                kind,
+            )
+        if not entries:
+            if kind in _MANDATORY_EXPLICIT_KINDS or (
+                self.settings.require_explicit_target_authorization and kind != "other"
+            ):
+                return self._deny(
+                    engagement.id,
+                    normalized.normalized,
+                    f"no authorized {kind} targets are configured for this engagement",
+                    "no_class_authorization",
+                    kind,
+                )
+            return ScopeDecision(
+                allowed=True,
+                reason=(
+                    "engagement and method authorized; no per-class target restriction "
+                    f"configured for {kind}"
+                ),
+                engagement_id=engagement.id,
+                normalized_target=normalized.normalized,
+                target_kind=kind,
+                matched_rule=method,
+            )
+
+        if kind == "path":
+            target_path = Path(os.path.normcase(normalized.normalized))
+            for entry in entries:
+                root = Path(os.path.normcase(entry))
+                if target_path == root or root in target_path.parents:
+                    return ScopeDecision(
+                        allowed=True,
+                        reason=f"path is inside authorized path {entry}",
+                        engagement_id=engagement.id,
+                        normalized_target=normalized.normalized,
+                        target_kind=kind,
+                        matched_rule=entry,
+                    )
+            return self._deny(
+                engagement.id,
+                normalized.normalized,
+                "path is outside all authorized paths for this engagement",
+                "path_mismatch",
+                kind,
+            )
+
+        if kind == "pcap":
+            target_pcap = os.path.normcase(normalized.normalized)
+            for entry in entries:
+                if target_pcap == os.path.normcase(entry):
+                    return ScopeDecision(
+                        allowed=True,
+                        reason=f"pcap matches authorized entry {entry}",
+                        engagement_id=engagement.id,
+                        normalized_target=normalized.normalized,
+                        target_kind=kind,
+                        matched_rule=entry,
+                    )
+            return self._deny(
+                engagement.id,
+                normalized.normalized,
+                "pcap is not listed in this engagement's authorized pcap targets",
+                "pcap_mismatch",
+                kind,
+            )
+
+        if kind in {"domain", "ad_domain"}:
+            host = normalized.normalized.lower().rstrip(".")
+            for entry in entries:
+                candidate = entry.lower().rstrip(".")
+                if host == candidate or host.endswith("." + candidate):
+                    return ScopeDecision(
+                        allowed=True,
+                        reason=f"{kind} matches authorized entry {entry}",
+                        engagement_id=engagement.id,
+                        normalized_target=normalized.normalized,
+                        target_kind=kind,
+                        matched_rule=entry,
+                    )
+            return self._deny(
+                engagement.id,
+                normalized.normalized,
+                f"{kind} is not covered by any authorized entry",
+                f"{kind}_mismatch",
+                kind,
+            )
+
+        case_insensitive = kind in {"image", "repository"}
+        target_value = normalized.normalized.lower() if case_insensitive else normalized.normalized
+        for entry in entries:
+            candidate = entry.lower() if case_insensitive else entry
+            if target_value == candidate:
+                return ScopeDecision(
+                    allowed=True,
+                    reason=f"{kind} matches authorized entry {entry}",
+                    engagement_id=engagement.id,
+                    normalized_target=normalized.normalized,
+                    target_kind=kind,
+                    matched_rule=entry,
+                )
+        return self._deny(
+            engagement.id,
+            normalized.normalized,
+            f"{kind} is not listed in this engagement's authorized {kind} targets",
+            f"{kind}_mismatch",
+            kind,
+        )
 
     def _check_host(self, engagement: Engagement, host: str, normalized: str, kind: TargetKind) -> ScopeDecision:
         try:
@@ -164,11 +308,8 @@ class ScopeEngine:
                 kind,
             )
         for excluded in engagement.excluded_ip_ranges:
-            try:
-                if address in ipaddress.ip_network(excluded, strict=False):
-                    return self._deny(engagement.id, target, f"IP is excluded: {excluded}", "excluded_ip", kind)
-            except ValueError:
-                continue
+            if self._ip_in_cidr(address, excluded):
+                return self._deny(engagement.id, target, f"IP is excluded: {excluded}", "excluded_ip", kind)
         if not engagement.ip_ranges:
             return self._deny(
                 engagement.id,
@@ -178,19 +319,16 @@ class ScopeEngine:
                 kind,
             )
         for cidr in engagement.ip_ranges:
-            try:
-                if address in ipaddress.ip_network(cidr, strict=False):
-                    return ScopeDecision(
-                        allowed=True,
-                        reason=f"IP matches authorized range {cidr}",
-                        engagement_id=engagement.id,
-                        normalized_target=target,
-                        target_kind=kind,
-                        matched_rule=cidr,
-                        resolved_ips=[str(address)],
-                    )
-            except ValueError:
-                continue
+            if self._ip_in_cidr(address, cidr):
+                return ScopeDecision(
+                    allowed=True,
+                    reason=f"IP matches authorized range {cidr}",
+                    engagement_id=engagement.id,
+                    normalized_target=target,
+                    target_kind=kind,
+                    matched_rule=cidr,
+                    resolved_ips=[str(address)],
+                )
         return self._deny(engagement.id, target, "IP is outside all authorized ranges", "ip_mismatch", kind)
 
     def _check_cidr_target(self, engagement: Engagement, cidr_value: str) -> ScopeDecision:
@@ -198,6 +336,16 @@ class ScopeEngine:
             target_network = ipaddress.ip_network(cidr_value, strict=False)
         except ValueError:
             return self._deny(engagement.id, cidr_value, "invalid CIDR", "invalid_cidr")
+        if not engagement.allow_private_ips and self.settings.block_private_ips:
+            for blocked in _BLOCKED_PRIVATE_CIDRS:
+                if target_network.version == blocked.version and target_network.overlaps(blocked):
+                    return self._deny(
+                        engagement.id,
+                        cidr_value,
+                        "private, loopback, link-local or reserved CIDRs are blocked by default",
+                        "private_ip_blocked",
+                        "cidr",
+                    )
         if not engagement.ip_ranges:
             return self._deny(
                 engagement.id, cidr_value, "engagement has no authorized IP ranges", "no_ip_scope", "cidr"
@@ -232,8 +380,13 @@ class ScopeEngine:
         try:
             addresses = await resolve_host(host)
         except Exception as exc:
-            decision.details["resolution_error"] = str(exc)
-            return decision
+            return self._deny(
+                engagement.id,
+                decision.normalized_target,
+                f"DNS resolution failed: {exc}",
+                "dns_resolution_error",
+                kind,
+            )
         decision.resolved_ips = addresses
         if not addresses:
             decision.details["resolution"] = "no A/AAAA records"
@@ -251,18 +404,15 @@ class ScopeEngine:
                     resolved_ips=addresses,
                 )
             for excluded in engagement.excluded_ip_ranges:
-                try:
-                    if address in ipaddress.ip_network(excluded, strict=False):
-                        return self._deny(
-                            engagement.id,
-                            decision.normalized_target,
-                            f"resolved IP is excluded: {value}",
-                            "excluded_ip",
-                            kind,
-                            resolved_ips=addresses,
-                        )
-                except ValueError:
-                    continue
+                if self._ip_in_cidr(address, excluded):
+                    return self._deny(
+                        engagement.id,
+                        decision.normalized_target,
+                        f"resolved IP is excluded: {value}",
+                        "excluded_ip",
+                        kind,
+                        resolved_ips=addresses,
+                    )
             if engagement.ip_ranges and not any(
                 self._in_range(address, cidr) for cidr in engagement.ip_ranges
             ):
@@ -276,10 +426,23 @@ class ScopeEngine:
                     )
         return decision
 
+    @classmethod
+    def _ip_in_cidr(cls, address: ipaddress.IPv4Address | ipaddress.IPv6Address, cidr: str) -> bool:
+        if cls._in_range(address, cidr):
+            return True
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            return cls._in_range(address.ipv4_mapped, cidr)
+        return False
+
     @staticmethod
     def _in_range(address: ipaddress.IPv4Address | ipaddress.IPv6Address, cidr: str) -> bool:
         try:
-            return address in ipaddress.ip_network(cidr, strict=False)
+            net = ipaddress.ip_network(cidr, strict=False)
+            if address.version == net.version and address in net:
+                return True
+            if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None and net.version == 4:
+                return address.ipv4_mapped in net
+            return False
         except ValueError:
             return False
 

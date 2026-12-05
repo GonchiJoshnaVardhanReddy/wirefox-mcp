@@ -9,7 +9,7 @@ from typing import Any, Literal
 from wirefox.core.config import Settings
 from wirefox.core.errors import UnsupportedOperationError
 from wirefox.core.sanitization import redact_value
-from wirefox.schemas.common import Finding, ResultItem, SafetyClass, ToolStatusReport
+from wirefox.schemas.common import Finding, ResultItem, SafetyClass, ToolStatusReport, VerificationLevel
 
 
 @dataclass(frozen=True)
@@ -43,8 +43,11 @@ class ToolSpec:
     install_hint: str | None = None
     docs_url: str | None = None
     license: str | None = None
-    verification: Literal["tested", "template", "manual", "unimplemented"] = "template"
+    verification: VerificationLevel = "template"
     target_kinds: tuple[str, ...] = ("domain", "url", "ip", "cidr")
+    os_support: tuple[str, ...] = ("linux", "macos", "windows")
+    required_runtime: str | None = None
+    known_limitations: str | None = None
 
     def __post_init__(self) -> None:
         if tuple(self.target_kinds) == DEFAULT_TARGET_KINDS:
@@ -176,4 +179,10 @@ class BaseAdapter(ABC):
             docs_url=self.spec.docs_url,
             license=self.spec.license,
             verification=self.spec.verification,
+            os_support=self.spec.os_support,
+            required_runtime=self.spec.required_runtime,
+            health_command=" ".join([self.spec.binary, *self.spec.version_args])
+            if self.spec.binary and self.spec.version_args
+            else None,
+            known_limitations=self.spec.known_limitations,
         )

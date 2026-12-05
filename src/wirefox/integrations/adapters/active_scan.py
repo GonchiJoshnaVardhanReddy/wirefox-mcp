@@ -17,7 +17,12 @@ from wirefox.core.permissions import (
     VULN_SCAN,
 )
 from wirefox.core.validation import validate_port_spec
-from wirefox.integrations.adapters._util import parse_json_lines, safe_int
+from wirefox.integrations.adapters._util import (
+    bounded_int,
+    parse_json_lines,
+    safe_int,
+    validate_cli_token,
+)
 from wirefox.integrations.base import AdapterOutput, OperationSpec, ToolSpec
 from wirefox.integrations.cli import CLIAdapter
 from wirefox.schemas.common import SafetyClass
@@ -83,29 +88,42 @@ class NmapAdapter(CLIAdapter):
             if params.get("skip_host_discovery", True):
                 argv.append("-Pn")
             scan_type = str(params.get("scan_type") or "connect").lower()
+            if scan_type not in {"connect", "syn"}:
+                raise InputValidationError(f"unsupported Nmap scan_type: {scan_type!r}")
             argv.append("-sS" if scan_type == "syn" else "-sT")
             if ctx.operation in {"service_detection", "vulnerability_scan"}:
-                argv += ["-sV", "--version-intensity", str(max(0, min(int(params.get("version_intensity") or 5), 9)))]
-            if ctx.operation == "vulnerability_scan":
-                argv += ["--script", "vuln"]
+                vi = bounded_int(params.get("version_intensity"), "version_intensity", default=5, minimum=0, maximum=9)
+                argv += ["-sV", "--version-intensity", str(vi)]
             if params.get("scripts"):
-                scripts = str(params["scripts"])
-                if not re.fullmatch(r"[A-Za-z0-9_,.\-]+", scripts):
-                    raise InputValidationError("invalid NSE script list")
+                if ctx.operation != "vulnerability_scan":
+                    raise InputValidationError(
+                        "custom NSE scripts are only allowed during approval-gated vulnerability_scan"
+                    )
+                scripts = validate_cli_token(
+                    params["scripts"],
+                    "scripts",
+                    pattern=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_,.\-]*"),
+                    max_length=200,
+                )
                 argv += ["--script", scripts]
+            elif ctx.operation == "vulnerability_scan":
+                argv += ["--script", "vuln"]
             if params.get("ports"):
                 argv += ["-p", validate_port_spec(str(params["ports"]))]
             elif params.get("top_ports"):
-                argv += ["--top-ports", str(max(1, min(int(params["top_ports"]), 65535)))]
+                top_ports = bounded_int(params.get("top_ports"), "top_ports", default=100, minimum=1, maximum=65535)
+                argv += ["--top-ports", str(top_ports)]
             else:
                 argv += ["-p", "1-1000"]
         if params.get("max_rate"):
-            argv += ["--max-rate", str(max(1, int(params["max_rate"])))]
+            max_rate = bounded_int(params.get("max_rate"), "max_rate", default=500, minimum=1, maximum=100000)
+            argv += ["--max-rate", str(max_rate)]
         if params.get("host_timeout"):
-            argv += ["--host-timeout", f"{max(10, int(params['host_timeout']))}s"]
+            host_timeout = bounded_int(params.get("host_timeout"), "host_timeout", default=60, minimum=10, maximum=3600)
+            argv += ["--host-timeout", f"{host_timeout}s"]
         if params.get("os_detection"):
             argv.append("-O")
-        argv.append(ctx.normalized_target)
+        argv += ["--", ctx.normalized_target]
         return argv
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
@@ -244,6 +262,10 @@ class NaabuAdapter(CLIAdapter):
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
         params = ctx.params
+        scan_type = validate_cli_token(params.get("scan_type") or "connect", "scan_type").lower()
+        if scan_type not in {"connect", "syn", "c", "s"}:
+            raise InputValidationError(f"unsupported Naabu scan_type: {scan_type!r}")
+        rate_limit = bounded_int(params.get("rate_limit"), "rate_limit", default=1000, minimum=1, maximum=100000)
         argv = [
             self.binary_path or "naabu",
             "-host",
@@ -251,14 +273,15 @@ class NaabuAdapter(CLIAdapter):
             "-json",
             "-silent",
             "-s",
-            str(params.get("scan_type") or "connect"),
+            scan_type,
             "-rate",
-            str(max(1, min(int(params.get("rate_limit") or 1000), 100000))),
+            str(rate_limit),
         ]
         if params.get("ports"):
             argv += ["-p", validate_port_spec(str(params["ports"]))]
         elif params.get("top_ports"):
-            argv += ["-top-ports", str(max(1, min(int(params["top_ports"]), 65535)))]
+            top_ports = bounded_int(params.get("top_ports"), "top_ports", default=100, minimum=1, maximum=65535)
+            argv += ["-top-ports", str(top_ports)]
         return argv
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
@@ -393,7 +416,8 @@ class RustScanAdapter(CLIAdapter):
         if params.get("ports"):
             argv += ["-p", validate_port_spec(str(params["ports"]))]
         if params.get("batch_size"):
-            argv += ["-b", str(max(1, int(params["batch_size"])))]
+            batch_size = bounded_int(params.get("batch_size"), "batch_size", default=500, minimum=1, maximum=65535)
+            argv += ["-b", str(batch_size)]
         return argv
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
@@ -456,7 +480,15 @@ class HttpxAdapter(CLIAdapter):
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
         params = ctx.params
-        argv = [
+        if params.get("follow_redirects"):
+            raise InputValidationError(
+                "follow_redirects is disabled in httpx to prevent unvalidated SSRF redirects; "
+                "use ScopeEngine.check_redirects before probing redirect chains"
+            )
+        req_timeout = bounded_int(params.get("request_timeout"), "request_timeout", default=10, minimum=1, maximum=120)
+        rate_limit = bounded_int(params.get("rate_limit"), "rate_limit", default=50, minimum=1, maximum=10000)
+        threads = bounded_int(params.get("threads"), "threads", default=10, minimum=1, maximum=200)
+        return [
             self.binary_path or "httpx",
             "-u",
             ctx.normalized_target,
@@ -464,16 +496,12 @@ class HttpxAdapter(CLIAdapter):
             "-silent",
             "-no-color",
             "-timeout",
-            str(max(1, min(int(params.get("request_timeout") or 10), 120))),
+            str(req_timeout),
             "-rl",
-            str(max(1, min(int(params.get("rate_limit") or 50), 10000))),
+            str(rate_limit),
             "-t",
-            str(max(1, min(int(params.get("threads") or 10), 200))),
+            str(threads),
         ]
-        if params.get("follow_redirects"):
-            # Redirects are validated by the caller before this flag is honored.
-            argv.append("-follow-redirects")
-        return argv
 
     def parse(self, ctx: ExecutionContext, output: Any) -> AdapterOutput:
         records, errors = parse_json_lines(output.stdout)

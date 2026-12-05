@@ -59,11 +59,7 @@ class ZapAdapter(HttpAdapter):
 
     async def validate_configuration(self) -> list[str]:
         errors = await super().validate_configuration()
-        url = self.settings.zap_url
-        if not url:
-            errors.append("missing configuration: ZAP_URL")
-        elif not url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
-            errors.append("ZAP_URL must use HTTPS unless it is localhost")
+        errors.extend(self.validate_service_url(self.settings.zap_url, "ZAP_URL"))
         return errors
 
     @property
@@ -71,8 +67,9 @@ class ZapAdapter(HttpAdapter):
         return self.settings.zap_url.rstrip("/")
 
     async def _api(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        if not self.base:
-            raise ConfigurationError("ZAP_URL is not configured")
+        url_errors = self.validate_service_url(self.settings.zap_url, "ZAP_URL")
+        if url_errors:
+            raise ConfigurationError("; ".join(url_errors))
         query = dict(params or {})
         if self.credential("zap_api_key"):
             query["apikey"] = self.credential("zap_api_key") or ""

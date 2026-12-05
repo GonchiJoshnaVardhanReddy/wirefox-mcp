@@ -23,7 +23,7 @@ server/context.py ── lifespan builds one AppContext
         │
         ├── SqlAlchemyStore        SQLite or PostgreSQL
         ├── GraphService           optional Neo4j mirror
-        ├── IntegrationRegistry    103 catalogue entries, 51 executable adapters
+        ├── IntegrationRegistry    186 catalogue entries, 123 executable adapters (63 manual)
         ├── ScopeEngine            engagement, target, method and DNS checks
         ├── ApprovalService        fingerprint-bound human approvals
         ├── EvidenceStore          SHA-256 evidence on disk
@@ -42,8 +42,8 @@ The lifespan constructs components in dependency order and tears them down in re
 
 | Path | Responsibility |
 | --- | --- |
-| `src/wirefox/core/` | Config, errors, validation, scope, approvals, execution, evidence, audit, normalization, workflows, reports, rate limits, process/HTTP clients |
-| `src/wirefox/integrations/` | Adapter base types, registry catalogue, CLI/API/library/MCP adapters and manual handoff entries |
+| `src/wirefox/core/` | Config, errors, validation, scope, approvals, execution, evidence, audit, normalization, standards/CVSS/OpenAPI helpers, finding correlation, SARIF export, workflows, reports, rate limits, process/HTTP clients |
+| `src/wirefox/integrations/` | Adapter base types (`CLIAdapter`, `MultiStepCLIAdapter`, `HttpAdapter`), registry catalogue, CLI/API/library/MCP adapters, `addons/mitm_export.py`, and manual handoff entries |
 | `src/wirefox/mcp_clients/` | Outbound MCP client lifecycle: official SDK transports (SSE, STDIO, Streamable HTTP), discovery, timeouts and reconnect |
 | `src/wirefox/storage/` | SQLAlchemy schema/store and Neo4j graph service |
 | `src/wirefox/schemas/` | Pydantic models for common results, assets, scopes, workflows |
@@ -60,7 +60,7 @@ The lifespan constructs components in dependency order and tears them down in re
 2. Load the engagement. Reject missing, closed, expired or out-of-window engagements.
 3. Normalize the target using the operation's target kinds. Reject control characters, invalid URLs, credentials in URLs, and other malformed input.
 4. Check the engagement's method allow/deny lists.
-5. Check domain, IP range and exclusion rules. For active/intrusive network operations, resolve DNS and re-check every resolved address (including private/reserved ranges).
+5. Check domain, IP range, per-class `authorized_targets` and exclusion rules (including mandatory explicit `interface:<name>` and `device:<serial>` authorization with no wildcards). For active/intrusive network operations, resolve DNS and re-check every resolved address (including private/reserved ranges). Immediately before invoking the adapter (especially after a human approval pause), re-validate the target scope.
 6. If the operation is intrusive or sensitive, require an approval ID. Verify the approval fingerprint against engagement, tool, operation, target and canonical parameters; verify status, expiry and single use. Consume it before execution.
 7. Acquire the global concurrency semaphore and a token-bucket rate limit.
 8. Run the adapter with a timeout and output caps. CLI adapters use argument arrays, never a shell. MCP adapters call only an explicit allowlist of remote tools through the official SDK client; remote schemas are untrusted data.

@@ -1,9 +1,9 @@
 # Integrations
 
-WireFox exposes **103 catalogue entries**:
+WireFox exposes **186 catalogue entries** (**240 total operations**):
 
-- **51 executable adapters**: CLI, API, library or MCP code paths.
-- **52 manual handoffs**: visible inventory entries that are never executed.
+- **123 executable adapters** (**177 executable operations**): `94` CLI, `26` API, `1` library (`dns`), and `2` outbound MCP (`burp_suite`, `caido_mcp`).
+- **63 manual handoffs** (`ToolState.MANUAL`, **63 operations**): visible inventory entries that are never executed autonomously.
 
 The authoritative runtime view is:
 
@@ -23,9 +23,11 @@ or the MCP tools `integrations_list`, `integration_status` and `integration_desc
 | `MISSING_DEPENDENCY` | A Python or system dependency is missing |
 | `API_KEY_REQUIRED` | A declared credential is not configured |
 | `CONFIGURATION_ERROR` | A URL or setting is missing/invalid |
-| `DISABLED` | Listed in `WIREFOX_DISABLED_TOOLS` |
-| `UNSUPPORTED` | Manual-only entry or no executable adapter |
+| `DISABLED` | Listed in `WIREFOX_DISABLED_TOOLS` or explicitly disabled (`burp_suite`, `caido_mcp`) |
+| `MANUAL` | Operator-assisted handoff only (`execution=manual`); never executed autonomously |
+| `UNSUPPORTED` | Catalogue entry or capability with no executable adapter |
 | `HEALTH_CHECK_FAILED` | The binary/API responded but the health check failed |
+| `REGISTERED` / `IMPLEMENTED` | Lifecycle stages reported via `implementation_stage` / reserved states |
 
 Readiness is environment-specific. A fresh install has no security binaries and no API keys, so most adapters report `NOT_INSTALLED` or `API_KEY_REQUIRED`. That is expected and is reported honestly.
 
@@ -33,40 +35,95 @@ Readiness is environment-specific. A fresh install has no security binaries and 
 
 | Level | Meaning |
 | --- | --- |
-| `tested` | Code path was exercised with representative fixtures during development; not a live-service certification |
+| `tested` | Core code path was exercised with representative fixtures in unit/integration tests; not a live-service certification |
+| `fixture_tested` | Adapter CLI/API/MCP parsing, validation and error handling were verified against mocked/fixture responses |
 | `template` | Written against documented interfaces but not exercised against a live service in the build environment |
-| `manual` | No automated adapter; operator handoff only |
+| `manual` | No automated adapter; operator handoff only (`ToolState.MANUAL`) |
 | `unimplemented` | Reserved; no current catalogue entry uses it |
 
 `verification` describes the adapter, not the target. Always confirm behavior against a lab or authorized test target before relying on a parser.
 
-## Implemented and executable
+## Implemented and executable (123 integrations)
 
-Safety and approval metadata is per operation. `vulnerability_scan` on Nmap/Nuclei, DAST active scans, content discovery, and cloud posture scans are approval-gated; the table shows the tool-level target kinds. See `integration_describe` for the exact operation list.
+Safety and approval metadata is per operation. Intrusive scans, DAST active scans, content discovery, Active Directory/cloud collection, live network captures (`interface:<name>`), mobile device inspections (`device:<serial>`) and remote issue/graph sync are approval-gated; the table shows tool-level target kinds. See `integration_describe` for the exact operation list.
 
 | Key | Name | Module | Mode | Verification | Operations | Target kinds |
 | --- | --- | --- | --- | --- | --- | --- |
+| `dnsgen` | dnsgen | active_recon | cli | fixture_tested | `subdomain_permutations` | domain |
+| `dnsrecon` | dnsrecon | active_recon | cli | fixture_tested | `dns_enum` | domain |
 | `dnsx` | dnsx | active_recon | cli | template | `dns_lookup` | domain |
+| `eyewitness` | EyeWitness | active_recon | cli | fixture_tested | `screenshot` | url, domain |
+| `fierce` | Fierce | active_recon | cli | fixture_tested | `dns_enum` | domain |
+| `gotator` | gotator | active_recon | cli | fixture_tested | `subdomain_permutations` | domain |
+| `gowitness` | Gowitness | active_recon | cli | fixture_tested | `screenshot` | url, domain |
 | `httpx` | httpx | active_recon | cli | tested | `http_probe` | domain, url, ip |
 | `masscan` | Masscan | active_recon | cli | template | `port_scan` | ip, cidr |
+| `massdns` | MassDNS | active_recon | cli | fixture_tested | `bulk_resolve` | domain |
 | `naabu` | Naabu | active_recon | cli | template | `port_scan` | domain, ip, cidr |
 | `nmap` | Nmap | active_recon | cli | tested | `host_discovery`, `port_scan`, `service_detection`, `vulnerability_scan` | domain, ip, cidr |
 | `rustscan` | RustScan | active_recon | cli | template | `port_scan` | domain, ip |
+| `bloodhound_python` | bloodhound-python | ad | cli | fixture_tested | `ad_collection` | ad_domain |
+| `enum4linux_ng` | enum4linux-ng | ad | cli | fixture_tested | `smb_ldap_enum` | ip, domain |
+| `ldapsearch` | ldapsearch | ad | cli | fixture_tested | `ldap_query` | ip, domain, ad_domain |
+| `sharphound` | SharpHound | ad | cli | fixture_tested | `ad_collection` | ad_domain |
+| `smbclient` | SMBClient | ad | cli | fixture_tested | `share_list` | ip, domain |
+| `smbmap` | SMBMap | ad | cli | fixture_tested | `share_enum` | ip, domain |
+| `azurehound` | AzureHound | cloud | cli | fixture_tested | `azure_collect` | cloud_tenant, account |
+| `cloudsplaining` | CloudSplaining | cloud | cli | fixture_tested | `iam_scan` | path, account |
+| `gcpbucketbrute` | GCPBucketBrute | cloud | cli | fixture_tested | `bucket_enum` | cloud_resource, domain, other |
 | `kube_bench` | kube-bench | cloud | cli | template | `benchmark_scan` | other |
+| `kubescape` | Kubescape | cloud | cli | fixture_tested | `manifest_scan`, `cluster_scan` | path, cluster |
+| `lynis` | Lynis | cloud | cli | fixture_tested | `host_audit` | other |
+| `microburst` | MicroBurst | cloud | cli | fixture_tested | `azure_enum` | cloud_tenant, account, domain |
 | `prowler` | Prowler | cloud | cli | template | `cloud_posture_scan` | account |
+| `roadtools` | ROADtools | cloud | cli | fixture_tested | `entra_gather` | cloud_tenant, account |
+| `steampipe` | Steampipe | cloud | cli | fixture_tested | `cloud_query`, `compliance_check` | account, cloud_tenant, cloud_resource |
+| `bandit` | Bandit | code | cli | fixture_tested | `sast_scan` | path |
+| `brakeman` | Brakeman | code | cli | fixture_tested | `sast_scan` | path |
+| `checkov` | Checkov | code | cli | fixture_tested | `iac_scan` | path |
+| `codeql` | CodeQL | code | cli | fixture_tested | `sast_scan` | path |
+| `dependency_check` | OWASP Dependency-Check | code | cli | fixture_tested | `dependency_scan` | path |
 | `dependency_track` | Dependency-Track | code | api | template | `vulnerability_lookup` | other |
+| `detect_secrets` | detect-secrets | code | cli | fixture_tested | `secret_scan` | path |
+| `dockle` | Dockle | code | cli | fixture_tested | `image_audit` | image |
 | `gitleaks` | Gitleaks | code | cli | template | `secret_scan` | path |
+| `gosec` | Gosec | code | cli | fixture_tested | `sast_scan` | path |
+| `grype` | Grype | code | cli | fixture_tested | `sbom_scan`, `dir_scan`, `image_scan` | path, image |
+| `kics` | KICS | code | cli | fixture_tested | `iac_scan` | path |
+| `openssf_scorecard` | OpenSSF Scorecard | code | cli | fixture_tested | `repo_scorecard`, `local_scorecard` | repository, path |
+| `osv_scanner` | OSV-Scanner | code | cli | fixture_tested | `dependency_scan`, `sbom_scan` | path |
 | `semgrep` | Semgrep | code | cli | template | `sast_scan` | path |
 | `sonarqube` | SonarQube | code | api | template | `issue_search` | other |
+| `syft` | Syft | code | cli | fixture_tested | `dir_sbom`, `image_sbom` | path, image |
 | `trivy` | Trivy | code | cli | template | `filesystem_scan`, `image_scan` | path, image |
+| `trufflehog` | TruffleHog | code | cli | fixture_tested | `filesystem_scan`, `git_scan` | path, repository |
+| `burp_suite` | Burp Suite MCP | dast | mcp | fixture_tested | `burp_capabilities`, `burp_health_check`, `proxy_history_search`, `proxy_history_read`, `websocket_history_search`, `http_request`, `repeater_create`, `encoding_transform` | url, domain, other |
+| `caido_mcp` | Caido MCP | dast | mcp | fixture_tested | `caido_capabilities`, `caido_health_check`, `proxy_history_search`, `proxy_history_read`, `sitemap_list`, `findings_list`, `scope_list` | domain, url, other |
+| `interactsh` | interactsh | dast | cli | fixture_tested | `oob_poll` | domain, url, other |
+| `mitmproxy` | mitmproxy | dast | cli | fixture_tested | `flow_inspect`, `traffic_observe` | pcap, other |
+| `postman` | Postman CLI | dast | cli | fixture_tested | `collection_run` | url, domain |
+| `restler` | RESTler | dast | cli | fixture_tested | `stateful_api_fuzz` | url |
+| `schemathesis` | Schemathesis | dast | cli | fixture_tested | `api_schema_test` | url |
 | `zap` | OWASP ZAP | dast | api | template | `spider`, `active_scan`, `alerts` | url, domain |
-| `burp_suite` | Burp Suite MCP | dast | mcp | template | `burp_capabilities`, `burp_health_check`, `proxy_history_search`, `proxy_history_read`, `websocket_history_search`, `http_request`, `repeater_create`, `encoding_transform` | url, domain, other |
 | `dns` | DNS Resolver | dns | library | tested | `dns_lookup`, `reverse_lookup` | domain, ip |
 | `cisa_kev` | CISA KEV | intel | api | tested | `kev_check` | other |
 | `epss` | FIRST EPSS | intel | api | tested | `epss_lookup` | other |
 | `nvd` | NIST NVD | intel | api | tested | `cve_lookup`, `cve_search` | other |
-| `searchsploit` | SearchSploit | intel | cli | template | `exploit_search` | other, domain |
+| `osv` | OSV API | intel | api | fixture_tested | `package_query`, `vuln_lookup`, `batch_query` | package, other |
+| `packetstorm` | Packet Storm Security | intel | api | fixture_tested | `cve_search`, `advisory_search` | other |
+| `searchsploit` | SearchSploit | intel | cli | fixture_tested | `exploit_search`, `cve_search`, `exploit_metadata` | other, domain |
+| `cartography` | Cartography | inventory | cli | fixture_tested | `graph_sync` | account, cloud_tenant, domain, other |
 | `netbox` | NetBox | inventory | api | template | `asset_lookup` | domain, ip |
+| `adb` | Android Debug Bridge (ADB) | mobile | cli | fixture_tested | `device_info`, `packages_list`, `package_info` | device |
+| `drozer` | Drozer | mobile | cli | fixture_tested | `packages_list`, `package_info`, `attack_surface` | device |
+| `ghidra` | Ghidra (Headless) | mobile | cli | fixture_tested | `binary_analyze` | path |
+| `arp_scan` | arp-scan | network | cli | fixture_tested | `lan_discovery` | cidr |
+| `netdiscover` | Netdiscover | network | cli | fixture_tested | `lan_discovery`, `passive_listen` | cidr, interface |
+| `snort` | Snort | network | cli | fixture_tested | `pcap_ids` | pcap |
+| `suricata` | Suricata | network | cli | fixture_tested | `pcap_ids` | pcap |
+| `tcpdump` | tcpdump | network | cli | fixture_tested | `pcap_inspect`, `live_capture` | pcap, interface |
+| `tshark` | TShark / Wireshark | network | cli | fixture_tested | `pcap_summary`, `pcap_protocols`, `pcap_dns_http`, `live_capture` | pcap, interface |
+| `zeek` | Zeek | network | cli | fixture_tested | `pcap_analyze` | pcap |
 | `alienvault_otx` | AlienVault OTX | passive_recon | api | template | `passive_dns` | domain |
 | `amass` | OWASP Amass | passive_recon | cli | template | `subdomain_discovery` | domain |
 | `censys` | Censys | passive_recon | api | template | `host_search` | domain, ip |
@@ -74,10 +131,11 @@ Safety and approval metadata is per operation. `vulnerability_scan` on Nmap/Nucl
 | `crtsh` | crt.sh | passive_recon | api | template | `certificate_search` | domain |
 | `fofa` | FOFA | passive_recon | api | template | `host_search` | domain |
 | `gau` | gau | passive_recon | cli | template | `historical_urls` | domain |
-| `github` | GitHub Code Search | passive_recon | api | template | `code_search` | domain, other |
+| `github` | GitHub Code Search & Advisories | passive_recon | api | fixture_tested | `code_search`, `advisory_search`, `advisory_lookup` | domain, package, other |
 | `greynoise` | GreyNoise | passive_recon | api | template | `ip_context` | ip |
 | `hibp` | Have I Been Pwned | passive_recon | api | template | `breach_lookup` | email |
 | `maigret` | Maigret | passive_recon | cli | template | `username_footprint` | username |
+| `paramspider` | ParamSpider | passive_recon | cli | fixture_tested | `param_discovery` | domain |
 | `securitytrails` | SecurityTrails | passive_recon | api | template | `subdomain_discovery`, `dns_history`, `domain_info` | domain |
 | `sherlock` | Sherlock | passive_recon | cli | template | `username_footprint` | username |
 | `shodan` | Shodan | passive_recon | api | template | `domain_intel`, `host_lookup` | domain, ip |
@@ -89,67 +147,67 @@ Safety and approval metadata is per operation. `vulnerability_scan` on Nmap/Nucl
 | `waybackurls` | waybackurls | passive_recon | cli | template | `historical_urls` | domain |
 | `whois` | WHOIS | passive_recon | cli | template | `whois_lookup` | domain, ip |
 | `zoomeye` | ZoomEye | passive_recon | api | template | `host_search` | domain, ip |
+| `dradis` | Dradis | vuln_management | api | fixture_tested | `project_issues_list`, `finding_sync` | other, domain |
+| `faraday` | Faraday | vuln_management | api | fixture_tested | `workspace_vulns_list`, `finding_sync` | other, domain |
+| `dalfox` | Dalfox | vulnerability | cli | fixture_tested | `xss_scan` | url |
 | `nikto` | Nikto | vulnerability | cli | template | `web_server_scan` | url, domain |
 | `nuclei` | Nuclei | vulnerability | cli | template | `vulnerability_scan` | url, domain, ip |
 | `wpscan` | WPScan | vulnerability | cli | template | `wordpress_scan` | url, domain |
+| `arjun` | Arjun | web | cli | fixture_tested | `param_discovery` | url |
+| `dirsearch` | Dirsearch | web | cli | fixture_tested | `content_discovery` | url, domain |
+| `feroxbuster` | Feroxbuster | web | cli | fixture_tested | `content_discovery` | url, domain |
 | `ffuf` | ffuf | web | cli | template | `directory_fuzz` | url, domain |
+| `gobuster` | Gobuster | web | cli | fixture_tested | `dir_enum`, `dns_enum`, `vhost_enum` | url, domain |
+| `gospider` | GoSpider | web | cli | fixture_tested | `crawl` | url |
+| `hakrawler` | hakrawler | web | cli | fixture_tested | `crawl` | url |
+| `jwt_tool` | JWT Tool | web | cli | fixture_tested | `jwt_audit` | other |
 | `katana` | Katana | web | cli | template | `crawl` | url, domain |
+| `kiterunner` | Kiterunner | web | cli | fixture_tested | `api_route_discovery` | url, domain |
+| `linkfinder` | LinkFinder | web | cli | fixture_tested | `js_endpoints` | url |
+| `secretfinder` | SecretFinder | web | cli | fixture_tested | `js_secret_scan` | url |
+| `sslyze` | SSLyze | web | cli | fixture_tested | `tls_assessment` | domain, url, ip |
+| `subjs` | subjs | web | cli | fixture_tested | `js_discovery` | url |
 | `testssl` | testssl.sh | web | cli | template | `tls_assessment` | domain, url |
 | `wafw00f` | Wafw00f | web | cli | template | `waf_detect` | url, domain |
+| `wappalyzer` | Wappalyzer | web | api | fixture_tested | `tech_detect` | url, domain |
 | `whatweb` | WhatWeb | web | cli | template | `fingerprint` | url, domain |
+| `xnlinkfinder` | xnLinkFinder | web | cli | fixture_tested | `js_endpoints` | url, domain |
 
-### Installation hints
+See [Installation](installation.md) and [`scripts/install/`](../scripts/install/README.md) for opt-in external tool installation helpers.
 
-CLI adapters expose an `install_hint` in `integration_status` / `integration_describe`. Typical examples:
+### Local MCP integrations: Burp Suite & Caido
 
-```bash
-go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest
-go install github.com/projectdiscovery/httpx/cmd/httpx@latest
-go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
-pipx install maigret
-pipx install sherlock-project
-apt install nmap whois exploitdb
-```
-
-Install only what you are licensed to use, and keep tools updated. WireFox does not bundle binaries.
-
-### Local MCP integration: Burp Suite
-
-`burp_suite` is the first outbound MCP integration. It connects to a local Burp
-Suite instance through PortSwigger's official Burp MCP Server BApp, discovers the
-remote tool schemas at runtime, and exposes only a fixed WireFox operation set.
-The remote endpoint is not an assessment target, and remote metadata cannot
-change WireFox policy.
-
-The adapter is disabled by default. See [Burp Suite Community](burp-community.md)
-for setup, the operation table, approval rules and the honest capability limits.
-Burp Community has no Scanner or Collaborator; those remote tools are never
-exposed. `repeater_create` creates a tab but cannot send it, because Burp MCP has
-no remote Repeater-send tool.
+- **Burp Suite MCP (`burp_suite`)**: Disabled by default. Connects to a local Burp Suite instance via PortSwigger's official Burp MCP Server BApp and exposes a fixed, scope-checked operation set (no Scanner or Collaborator claims). See [Burp Suite Community](burp-community.md).
+- **Caido MCP (`caido_mcp`)**: Disabled by default. Connects to a local Caido MCP server (`WIREFOX_CAIDO_MCP_*`) and enforces a **strictly read-only** remote tool allowlist (`caido_capabilities`, `caido_health_check`, `proxy_history_search`, `proxy_history_read`, `sitemap_list`, `findings_list`, `scope_list`) with post-execution scope filtering and secret redaction. See [Caido MCP](caido-mcp.md).
 
 ## Key-required integrations
 
-These executable adapters require credentials before they can be `READY`:
+These executable adapters require credentials or configuration before reporting `READY`:
 
-| Integration | Credentials |
+| Integration | Credentials / Required Config |
 | --- | --- |
 | Shodan | `WIREFOX_SHODAN_API_KEY` |
 | Censys | `WIREFOX_CENSYS_API_ID`, `WIREFOX_CENSYS_API_SECRET` |
 | VirusTotal | `WIREFOX_VIRUSTOTAL_API_KEY` |
 | SecurityTrails | `WIREFOX_SECURITYTRAILS_API_KEY` |
 | Have I Been Pwned | `WIREFOX_HIBP_API_KEY` |
-| GitHub Code Search | `WIREFOX_GITHUB_TOKEN` |
+| GitHub Code Search & Advisories | `WIREFOX_GITHUB_TOKEN` |
 | FOFA | `WIREFOX_FOFA_API_KEY`, `WIREFOX_FOFA_EMAIL` |
 | ZoomEye | `WIREFOX_ZOOMEYE_API_KEY` |
+| Wappalyzer | `WIREFOX_WAPPALYZER_API_KEY` |
+| Packet Storm Security | `WIREFOX_PACKETSTORM_API_KEY` |
 | SonarQube | `WIREFOX_SONARQUBE_URL`, `WIREFOX_SONARQUBE_TOKEN` |
 | Dependency-Track | `WIREFOX_DEPENDENCY_TRACK_URL`, `WIREFOX_DEPENDENCY_TRACK_API_KEY` |
 | NetBox | `WIREFOX_NETBOX_URL`, `WIREFOX_NETBOX_TOKEN` |
+| Faraday | `WIREFOX_FARADAY_URL`, `WIREFOX_FARADAY_TOKEN` |
+| Dradis | `WIREFOX_DRADIS_URL`, `WIREFOX_DRADIS_API_TOKEN` |
+| Cartography | `WIREFOX_NEO4J_URI` (plus `cartography` CLI) |
 
-Optional credentials: NVD API key (rate limits), URLScan API key, GreyNoise API key, AlienVault OTX key, ZAP API key. OWASP ZAP still requires `WIREFOX_ZAP_URL`.
+Optional credentials: NVD API key (rate limits), URLScan API key, GreyNoise API key, AlienVault OTX key, ZAP API key (`WIREFOX_ZAP_URL` still required), Interactsh token.
 
-## Manual handoff only
+## Manual handoff only (63 integrations)
 
-These entries are catalogued with `execution=manual`. They are **never executed** by WireFox. `run_integration` returns `MANUAL_HANDOFF` with a plan. Some are read-only collection tools in normal use, but their credentials, device access or operational risk require an operator.
+These entries are catalogued with `execution=manual` and report `ToolState.MANUAL`. They are **never executed** by WireFox; `run_integration` returns `MANUAL_HANDOFF` with an operator handoff plan.
 
 | Key | Name | Module | Safety | Operation |
 | --- | --- | --- | --- | --- |
@@ -158,9 +216,13 @@ These entries are catalogued with `execution=manual`. They are **never executed*
 | `impacket` | Impacket | ad | sensitive | `ad_collection` |
 | `mimikatz` | Mimikatz | ad | sensitive | `credential_access` |
 | `netexec` | NetExec | ad | sensitive | `ad_collection` |
+| `pingcastle` | PingCastle | ad | sensitive | `ad_posture_audit` |
+| `purple_knight` | Semperis Purple Knight | ad | passive | `ad_posture_audit` |
 | `responder` | Responder | ad | sensitive | `credential_capture` |
 | `rubeus` | Rubeus | ad | sensitive | `kerberos_abuse` |
+| `sysinternals` | Microsoft Sysinternals Suite | ad | sensitive | `host_inspection` |
 | `cloudfox` | CloudFox | cloud | sensitive | `cloud_enumeration` |
+| `cloudmapper` | CloudMapper | cloud | passive | `cloud_architecture_audit` |
 | `pacu` | Pacu | cloud | intrusive | `cloud_exploitation` |
 | `scoutsuite` | ScoutSuite | cloud | sensitive | `cloud_posture_scan` |
 | `hashcat` | Hashcat | credentials | sensitive | `password_cracking` |
@@ -175,6 +237,7 @@ These entries are catalogued with `execution=manual`. They are **never executed*
 | `openvas` | OpenVAS / Greenbone | dast | intrusive | `vuln_scan` |
 | `qualys` | Qualys VMDR | dast | intrusive | `vuln_scan` |
 | `rapid7_insightvm` | Rapid7 InsightVM | dast | intrusive | `vuln_scan` |
+| `routersploit` | RouterSploit | exploit | intrusive | `embedded_exploitation` |
 | `beef` | BeEF | exploitation | intrusive | `browser_hook` |
 | `cobalt_strike` | Cobalt Strike | exploitation | intrusive | `exploitation` |
 | `commix` | Commix | exploitation | intrusive | `command_injection` |
@@ -190,7 +253,7 @@ These entries are catalogued with `execution=manual`. They are **never executed*
 | `mobsf` | MobSF | mobile | sensitive | `mobile_scan` |
 | `objection` | Objection | mobile | sensitive | `mobile_instrumentation` |
 | `bettercap` | BetterCAP | network | sensitive | `network_mitm` |
-| `tshark` | TShark | network | sensitive | `traffic_capture` |
+| `ettercap` | Ettercap | network | intrusive | `mitm_capture` |
 | `maltego` | Maltego | osint | passive | `osint_graph` |
 | `recon_ng` | Recon-ng | osint | passive | `osint_collection` |
 | `spiderfoot` | SpiderFoot | osint | passive | `osint_collection` |
@@ -201,12 +264,16 @@ These entries are catalogued with `execution=manual`. They are **never executed*
 | `proxychains` | ProxyChains | pivoting | sensitive | `tunnel` |
 | `sshuttle` | sshuttle | pivoting | sensitive | `tunnel` |
 | `defectdojo` | DefectDojo | vuln_management | sensitive | `finding_import` |
+| `autorize` | Autorize | web | sensitive | `authz_replay` |
+| `graphqlmap` | GraphQLmap | web | intrusive | `graphql_audit` |
+| `http_request_smuggler` | HTTP Request Smuggler | web | intrusive | `smuggling_test` |
+| `inql` | InQL | web | sensitive | `graphql_audit` |
+| `param_miner` | Param Miner | web | sensitive | `param_discovery` |
+| `xsstrike` | XSStrike | web | intrusive | `xss_fuzzing` |
 | `aircrack_ng` | Aircrack-ng | wireless | sensitive | `wireless_attack` |
 | `kismet` | Kismet | wireless | sensitive | `wireless_collection` |
 | `reaver` | Reaver | wireless | intrusive | `wireless_attack` |
 | `wifite` | Wifite | wireless | intrusive | `wireless_attack` |
-
-Manual entries are intentionally not marked `READY`, even if the binary is installed. Their status is `UNSUPPORTED` with a manual-handoff reason.
 
 ## Not implemented
 
@@ -218,16 +285,15 @@ The following are **not implemented** as executable adapters and, unless listed 
 - Phishing delivery, credential-harvesting pages or adversary-in-the-middle proxies.
 - Wireless injection, deauthentication, WPS attacks or RF/hardware exploitation.
 - Hardware, SDR, RFID, JTAG, SWD or physical access workflows.
-- Tenant-specific or contract-gated APIs without a documented, stable interface.
+- Active MITM / packet injection (`ettercap` remains `MANUAL`) or non-read-only exploitation fuzzing (`xsstrike`, `graphqlmap`, `routersploit` remain `MANUAL`).
 - Any tool or operation not present in `wirefox tools list`.
-
-WireFox does not fake these capabilities. Unknown integration keys return `KeyError`/`NOT_FOUND`; unsupported operations return `UNSUPPORTED`; manual tools return `MANUAL_HANDOFF`.
 
 ## Unsupported vs manual vs missing
 
 | Case | Behaviour |
 | --- | --- |
-| Manual catalogue entry | Listed, `UNSUPPORTED`, execution returns `MANUAL_HANDOFF` |
+| Manual catalogue entry | Listed with `ToolState.MANUAL`; execution returns `MANUAL_HANDOFF` |
+| Unimplemented capability | Listed with `ToolState.UNSUPPORTED` (when declared without an adapter); never executed |
 | Known tool but operation not declared | `NOT_FOUND`/`TOOL_NOT_READY`; no adapter call |
 | Unknown tool | `NOT_FOUND`; no adapter call |
 | Binary not installed | `NOT_INSTALLED`; execution returns `TOOL_NOT_READY` |

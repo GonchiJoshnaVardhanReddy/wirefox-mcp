@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hmac
 import logging
+import time
+from collections import deque
 
 import uvicorn
 from mcp.server.transport_security import TransportSecuritySettings
@@ -43,12 +45,42 @@ class BearerAuthMiddleware:
         await self.app(scope, receive, send)
 
 
+class RateLimitMiddleware:
+    """Sliding-window per-process HTTP rate limit enforcing http_rate_limit_per_minute."""
+
+    def __init__(self, app: ASGIApp, limit_per_minute: int) -> None:
+        self.app = app
+        self.limit = max(1, limit_per_minute)
+        self._timestamps: deque[float] = deque()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        now = time.monotonic()
+        cutoff = now - 60.0
+        while self._timestamps and self._timestamps[0] <= cutoff:
+            self._timestamps.popleft()
+        if len(self._timestamps) >= self.limit:
+            response = JSONResponse(
+                {"error": "rate_limited", "detail": "HTTP request rate limit exceeded."},
+                status_code=429,
+                headers={"Retry-After": "60"},
+            )
+            await response(scope, receive, send)
+            return
+        self._timestamps.append(now)
+        await self.app(scope, receive, send)
+
+
 def _transport_security(settings: Settings) -> TransportSecuritySettings:
     hosts = set()
     for host in settings.allowed_host_list:
-        hosts.add(host)
-        hosts.add(f"{host}:*")
-    hosts.add(f"{settings.mcp_http_host}:{settings.mcp_http_port}")
+        fmt = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        hosts.add(fmt)
+        hosts.add(f"{fmt}:*")
+    bind_host = f"[{settings.mcp_http_host}]" if ":" in settings.mcp_http_host and not settings.mcp_http_host.startswith("[") else settings.mcp_http_host
+    hosts.add(f"{bind_host}:{settings.mcp_http_port}")
     origins = [item.strip() for item in settings.mcp_allowed_origins.split(",") if item.strip()]
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
@@ -71,6 +103,8 @@ def create_http_app(settings: Settings) -> Starlette:
         transport_security=_transport_security(settings),
     )
     token = settings.mcp_http_auth_token.get_secret_value()
+    if settings.http_rate_limit_per_minute > 0:
+        app.add_middleware(RateLimitMiddleware, limit_per_minute=settings.http_rate_limit_per_minute)
     if token:
         app.add_middleware(BearerAuthMiddleware, token=token)
     else:

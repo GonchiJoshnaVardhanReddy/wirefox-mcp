@@ -32,6 +32,14 @@ SECRET_FIELDS = (
     "zap_api_key",
     "burp_enterprise_api_key",
     "censys_api_id",
+    "netbox_token",
+    "dependency_track_api_key",
+    "wappalyzer_api_key",
+    "interactsh_token",
+    "caido_access_token",
+    "faraday_token",
+    "dradis_api_token",
+    "packetstorm_api_key",
 )
 
 
@@ -84,6 +92,20 @@ class Settings(BaseSettings):
     burp_suite_max_history_items: int = Field(default=100, ge=1, le=1000)
     burp_suite_allow_remote_endpoint: bool = False
 
+    # Caido MCP (third-party community server c0tton-fluff/caido-mcp-server, disabled by default)
+    caido_mcp_enabled: bool = False
+    caido_mcp_transport: Literal["stdio", "sse", "streamable-http"] = "stdio"
+    caido_mcp_command: str = "caido-mcp-server"
+    caido_mcp_args: str = "serve"
+    caido_mcp_url: str = ""
+    caido_url: str = "http://127.0.0.1:8080"
+    caido_access_token: SecretStr = SecretStr("")
+    caido_mcp_connect_timeout_seconds: int = Field(default=10, ge=1, le=120)
+    caido_mcp_call_timeout_seconds: int = Field(default=60, ge=5, le=600)
+    caido_mcp_max_output_bytes: int = Field(default=2 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024)
+    caido_mcp_max_history_items: int = Field(default=100, ge=1, le=1000)
+    caido_mcp_allow_remote_endpoint: bool = False
+
     # Execution limits
     max_concurrency: int = Field(default=4, ge=1, le=64)
     max_targets: int = Field(default=256, ge=1, le=10000)
@@ -104,6 +126,7 @@ class Settings(BaseSettings):
     block_private_ips: bool = True
     lab_mode: bool = False
     allow_agent_scope_creation: bool = False
+    require_explicit_target_authorization: bool = False
     max_redirects: int = Field(default=5, ge=0, le=20)
 
     # Credentials / APIs
@@ -137,6 +160,18 @@ class Settings(BaseSettings):
     netbox_token: SecretStr = SecretStr("")
     dependency_track_url: str = ""
     dependency_track_api_key: SecretStr = SecretStr("")
+    osv_api_url: str = "https://api.osv.dev"
+    wappalyzer_api_key: SecretStr = SecretStr("")
+    wappalyzer_api_url: str = "https://api.wappalyzer.com/v2/lookup/"
+    interactsh_server: str = ""
+    interactsh_token: SecretStr = SecretStr("")
+    ghidra_headless_path: str = ""
+    faraday_url: str = ""
+    faraday_token: SecretStr = SecretStr("")
+    dradis_url: str = ""
+    dradis_api_token: SecretStr = SecretStr("")
+    packetstorm_api_key: SecretStr = SecretStr("")
+    packetstorm_api_url: str = "https://packetstorm.news/api"
     user_agent: str = "WireFox-MCP/0.1 (authorized security assessment)"
 
     @field_validator("log_level")
@@ -223,10 +258,9 @@ class Settings(BaseSettings):
             "TMPDIR",
             "TEMP",
             "TMP",
-            "SystemRoot",
             "SYSTEMROOT",
             "WINDIR",
-            "ComSpec",
+            "COMSPEC",
             "PATHEXT",
             "APPDATA",
             "LOCALAPPDATA",
@@ -234,7 +268,7 @@ class Settings(BaseSettings):
             "XDG_CACHE_HOME",
             "JAVA_HOME",
         }
-        env = {k: v for k, v in os.environ.items() if k in keep}
+        env = {k: v for k, v in os.environ.items() if k.upper() in keep}
         for key in self.passthrough_env_list:
             if key in os.environ:
                 env[key] = os.environ[key]

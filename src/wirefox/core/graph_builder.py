@@ -146,12 +146,83 @@ def _consume_item(item: ResultItem, tool: str, add, link, root_domain: str | Non
     elif item.type == "cloud_resource":
         key = f"cloud:{item.attributes.get('provider', 'unknown')}:{value}"
         add(_asset(key, AssetType.CLOUD_RESOURCE, value, source, attributes=item.attributes))
+        account_id = item.attributes.get("account") or item.attributes.get("tenant")
+        if account_id:
+            acc_key = f"cloud_account:{account_id}"
+            add(_asset(acc_key, AssetType.CLOUD_ACCOUNT, str(account_id), source))
+            link(_edge(acc_key, key, RelationType.CONTAINS, source))
+    elif item.type in {"cloud_account", "cloud_tenant"}:
+        key = f"cloud_account:{value}"
+        add(_asset(key, AssetType.CLOUD_ACCOUNT, value, source, attributes=item.attributes))
     elif item.type == "container":
         key = f"container:{value}"
         add(_asset(key, AssetType.CONTAINER, value, source, attributes=item.attributes))
     elif item.type == "repository":
         key = f"repo:{value}"
         add(_asset(key, AssetType.REPOSITORY, value, source, attributes=item.attributes))
+    elif item.type in {"package", "dependency", "sbom_package"}:
+        asset_type = AssetType.SBOM_PACKAGE if item.type == "sbom_package" else AssetType.DEPENDENCY
+        key = f"pkg:{value}"
+        add(_asset(key, asset_type, value, source, attributes=item.attributes))
+        parent = item.attributes.get("target") or item.attributes.get("container") or item.attributes.get("repository")
+        if parent:
+            parent_str = str(parent)
+            if item.attributes.get("container"):
+                parent_key = f"container:{parent_str}"
+                add(_asset(parent_key, AssetType.CONTAINER, parent_str, source))
+                link(_edge(parent_key, key, RelationType.HAS_PACKAGE, source))
+            elif item.attributes.get("repository"):
+                parent_key = f"repo:{parent_str}"
+                add(_asset(parent_key, AssetType.REPOSITORY, parent_str, source))
+                link(_edge(parent_key, key, RelationType.DEPENDS_ON, source))
+    elif item.type == "api":
+        key = f"api:{value}"
+        add(_asset(key, AssetType.API, value, source, attributes=item.attributes))
+        parts = urlsplit(value)
+        if parts.scheme and parts.netloc:
+            webapp_key = f"webapp:{parts.scheme}://{parts.netloc}"
+            add(_asset(webapp_key, AssetType.WEB_APPLICATION, f"{parts.scheme}://{parts.netloc}", source))
+            link(_edge(webapp_key, key, RelationType.EXPOSES_API, source))
+    elif item.type == "ad_domain":
+        key = f"ad_domain:{value.lower()}"
+        add(_asset(key, AssetType.AD_DOMAIN, value.lower(), source, attributes=item.attributes))
+    elif item.type == "ad_account":
+        key = f"ad_account:{value.lower()}"
+        add(_asset(key, AssetType.AD_ACCOUNT, value, source, attributes=item.attributes))
+        domain_name = item.attributes.get("ad_domain")
+        if domain_name:
+            dom_key = f"ad_domain:{str(domain_name).lower()}"
+            add(_asset(dom_key, AssetType.AD_DOMAIN, str(domain_name).lower(), source))
+            link(_edge(dom_key, key, RelationType.CONTAINS, source))
+        for group in item.attributes.get("member_of") or []:
+            grp_key = f"ad_group:{str(group).lower()}"
+            add(_asset(grp_key, AssetType.AD_GROUP, str(group), source))
+            link(_edge(key, grp_key, RelationType.MEMBER_OF, source))
+    elif item.type == "ad_group":
+        key = f"ad_group:{value.lower()}"
+        add(_asset(key, AssetType.AD_GROUP, value, source, attributes=item.attributes))
+        domain_name = item.attributes.get("ad_domain")
+        if domain_name:
+            dom_key = f"ad_domain:{str(domain_name).lower()}"
+            add(_asset(dom_key, AssetType.AD_DOMAIN, str(domain_name).lower(), source))
+            link(_edge(dom_key, key, RelationType.CONTAINS, source))
+    elif item.type == "ad_computer":
+        key = f"ad_computer:{value.lower()}"
+        add(_asset(key, AssetType.AD_COMPUTER, value, source, attributes=item.attributes))
+        domain_name = item.attributes.get("ad_domain")
+        if domain_name:
+            dom_key = f"ad_domain:{str(domain_name).lower()}"
+            add(_asset(dom_key, AssetType.AD_DOMAIN, str(domain_name).lower(), source))
+            link(_edge(dom_key, key, RelationType.CONTAINS, source))
+    elif item.type == "mobile_app":
+        key = f"mobile:{value}"
+        add(_asset(key, AssetType.MOBILE_APPLICATION, value, source, attributes=item.attributes))
+    elif item.type == "interface":
+        key = f"iface:{value}"
+        add(_asset(key, AssetType.NETWORK_INTERFACE, value, source, attributes=item.attributes))
+    elif item.type == "pcap_reference":
+        key = f"pcap:{value}"
+        add(_asset(key, AssetType.PCAP_CAPTURE, value, source, attributes=item.attributes))
 
 
 def _consume_finding(finding: Finding, tool: str, add, link, org_key: str) -> None:

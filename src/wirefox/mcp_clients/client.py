@@ -17,16 +17,19 @@ import contextlib
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import httpx2
 import mcp.types as mcp_types
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
-from wirefox.core.errors import McpClientError, McpTimeoutError
+from wirefox.core.errors import McpClientError, McpTimeoutError, UnsupportedOperationError
+from wirefox.core.sanitization import redact_text, sanitize_text
 from wirefox.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -34,6 +37,8 @@ log = get_logger(__name__)
 McpTransportKind = Literal["sse", "stdio", "streamable-http"]
 _TOOL_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _MAX_TOOL_PAGES = 20
+_MAX_TOOLS_TOTAL = 500
+_MAX_SCHEMA_BYTES = 131_072
 _CLOSE_TIMEOUT_SECONDS = 5.0
 
 
@@ -51,8 +56,11 @@ class McpTransportConfig:
     command: str | None = None
     args: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict)
     connect_timeout_seconds: float = 10.0
     call_timeout_seconds: float = 60.0
+    max_concurrency: int = 4
+    max_response_bytes: int = 4 * 1024 * 1024
     client_name: str = "wirefox-mcp"
     client_version: str = "0.1.0"
 
@@ -64,8 +72,11 @@ class McpTransportConfig:
             "command": self.command,
             "args": list(self.args),
             "env": sorted(self.env.items()),
+            "headers": sorted(self.headers.items()),
             "connect_timeout": self.connect_timeout_seconds,
             "call_timeout": self.call_timeout_seconds,
+            "max_concurrency": self.max_concurrency,
+            "max_response_bytes": self.max_response_bytes,
             "client_name": self.client_name,
             "client_version": self.client_version,
         }
@@ -130,12 +141,24 @@ def _tool_from_sdk(tool: Any) -> McpTool:
         if schema_type not in (None, "object"):
             schema_valid = False
         properties = schema.get("properties")
-        if properties is not None and not isinstance(properties, dict):
+        if properties is not None and (
+            not isinstance(properties, dict) or not all(isinstance(v, dict) for v in properties.values())
+        ):
             schema_valid = False
+        try:
+            if len(json.dumps(schema, default=str)) > _MAX_SCHEMA_BYTES:
+                schema_valid = False
+        except Exception:
+            schema_valid = False
+    raw_desc = str(getattr(tool, "description", "") or "")[:2000]
+    try:
+        clean_desc = sanitize_text(raw_desc, max_length=2000)
+    except ValueError:
+        clean_desc = raw_desc[:2000]
     raw_output = getattr(tool, "output_schema", None)
     return McpTool(
         name=raw_name,
-        description=str(getattr(tool, "description", "") or "")[:2000],
+        description=clean_desc,
         input_schema=schema,
         output_schema=raw_output if isinstance(raw_output, dict) else None,
         schema_valid=schema_valid,
@@ -152,6 +175,7 @@ class McpConnection:
         self._ready = asyncio.Event()
         self._stop = asyncio.Event()
         self._start_lock = asyncio.Lock()
+        self._call_semaphore = asyncio.Semaphore(max(1, config.max_concurrency))
         self._task: asyncio.Task[None] | None = None
         self._state = "new"
         self._error: BaseException | None = None
@@ -249,34 +273,64 @@ class McpConnection:
 
     # ------------------------------------------------------------------ worker
 
-    def _transport(self) -> Any:
+    @contextlib.asynccontextmanager
+    async def _open_transport(self) -> Any:
+        def _http_client_factory(
+            headers: dict[str, str] | None = None,
+            timeout: httpx2.Timeout | None = None,
+            auth: httpx2.Auth | None = None,
+        ) -> httpx2.AsyncClient:
+            merged_headers = dict(self.config.headers)
+            if headers:
+                merged_headers.update(headers)
+            effective_timeout = timeout or httpx2.Timeout(
+                self.config.connect_timeout_seconds,
+                read=max(300.0, self.config.call_timeout_seconds * 2),
+            )
+            kwargs: dict[str, Any] = {"timeout": effective_timeout, "trust_env": False}
+            if merged_headers:
+                kwargs["headers"] = merged_headers
+            if auth is not None:
+                kwargs["auth"] = auth
+            return httpx2.AsyncClient(**kwargs)
+
         if self.config.transport == "sse":
             if not self.config.url:
                 raise McpClientError("SSE transport requires a URL")
-            return sse_client(
+            async with sse_client(
                 self.config.url,
+                headers=dict(self.config.headers) or None,
                 timeout=self.config.connect_timeout_seconds,
                 sse_read_timeout=max(300.0, self.config.call_timeout_seconds * 2),
-            )
+                httpx_client_factory=_http_client_factory,
+            ) as streams:
+                yield streams
+            return
         if self.config.transport == "streamable-http":
             if not self.config.url:
                 raise McpClientError("Streamable HTTP transport requires a URL")
-            return streamable_http_client(self.config.url)
+            async with _http_client_factory() as http_client, streamable_http_client(
+                self.config.url,
+                http_client=http_client,
+            ) as streams:
+                yield streams
+            return
         if not self.config.command:
             raise McpClientError("STDIO transport requires a command")
-        return stdio_client(
+        async with stdio_client(
             StdioServerParameters(
                 command=self.config.command,
                 args=list(self.config.args),
                 env=dict(self.config.env) or None,
             )
-        )
+        ) as streams:
+            yield streams
 
     async def _run(self) -> None:
         try:
-            async with self._transport() as (read_stream, write_stream), ClientSession(
-                read_stream,
-                write_stream,
+            async with self._open_transport() as streams, ClientSession(
+                streams[0],
+                streams[1],
                 read_timeout_seconds=self.config.call_timeout_seconds,
                 client_info=mcp_types.Implementation(
                     name=self.config.client_name,
@@ -285,11 +339,12 @@ class McpConnection:
             ) as session:
                 initialized = await session.initialize()
                 server_info = initialized.server_info
+                clean_title = str(getattr(server_info, "title", "") or "")[:200]
                 self._server = McpServerMetadata(
-                    protocol_version=str(initialized.protocol_version)[:64],
-                    name=str(server_info.name)[:200],
-                    version=str(server_info.version)[:200],
-                    title=(str(getattr(server_info, "title", "") or "")[:200] or None),
+                    protocol_version=sanitize_text(str(initialized.protocol_version), max_length=64),
+                    name=sanitize_text(str(server_info.name), max_length=200),
+                    version=sanitize_text(str(server_info.version), max_length=200),
+                    title=(sanitize_text(clean_title, max_length=200) if clean_title else None),
                     instructions_present=bool(getattr(initialized, "instructions", None)),
                     capabilities=initialized.capabilities.model_dump(
                         mode="json", exclude_none=True
@@ -307,7 +362,7 @@ class McpConnection:
             self._state = "failed"
             log.warning(
                 "mcp_client_failed",
-                extra={"endpoint": self.config.name, "error": f"{type(exc).__name__}: {exc}"},
+                extra={"endpoint": self.config.name, "error": redact_text(f"{type(exc).__name__}: {exc}")},
             )
         finally:
             if self._state == "ready":
@@ -317,38 +372,59 @@ class McpConnection:
             self._fail_pending(McpClientError(f"MCP endpoint {self.config.name} is closed"))
 
     async def _serve(self, session: ClientSession) -> None:
-        while not self._stop.is_set():
-            request = await self._queue.get()
-            if request is None:
-                return
+        in_flight: set[asyncio.Task[None]] = set()
+
+        async def dispatch(request: _Request) -> None:
             try:
                 result: Any
                 if request.kind == "call":
                     assert request.tool is not None
-                    result = await session.call_tool(
-                        request.tool,
-                        request.arguments or {},
-                        read_timeout_seconds=request.timeout,
+                    call_timeout = request.timeout or self.config.call_timeout_seconds
+                    result = await asyncio.wait_for(
+                        session.call_tool(
+                            request.tool,
+                            request.arguments or {},
+                            read_timeout_seconds=call_timeout,
+                        ),
+                        timeout=call_timeout,
                     )
                 elif request.kind == "list_tools":
                     self._tools = await self._list_all_tools(session)
                     result = self._tools
                 else:
-                    result = await session.send_ping()
+                    result = await asyncio.wait_for(
+                        session.send_ping(),
+                        timeout=self.config.connect_timeout_seconds,
+                    )
             except asyncio.CancelledError:
                 if not request.future.done():
                     request.future.cancel()
-                raise
             except BaseException as exc:
                 if not request.future.done():
                     request.future.set_exception(exc)
-                # A transport or protocol failure means this session cannot be
-                # trusted for further calls. The manager creates a fresh one on
-                # the next operation; in-flight calls are never replayed.
-                raise
             else:
                 if not request.future.done():
                     request.future.set_result(result)
+
+        try:
+            while not self._stop.is_set():
+                request = await self._queue.get()
+                if request is None:
+                    return
+                task = asyncio.create_task(dispatch(request))
+                in_flight.add(task)
+                task.add_done_callback(in_flight.discard)
+
+                def _cancel_task(fut: asyncio.Future[Any], t: asyncio.Task[None] = task) -> None:
+                    if fut.cancelled() and not t.done():
+                        t.cancel()
+
+                request.future.add_done_callback(_cancel_task)
+        finally:
+            for t in list(in_flight):
+                t.cancel()
+            if in_flight:
+                await asyncio.gather(*in_flight, return_exceptions=True)
 
     async def _list_all_tools(self, session: ClientSession) -> dict[str, McpTool]:
         discovered: dict[str, McpTool] = {}
@@ -362,6 +438,8 @@ class McpConnection:
                 info = _tool_from_sdk(tool)
                 if info.name:
                     discovered[info.name] = info
+                if len(discovered) >= _MAX_TOOLS_TOTAL:
+                    return discovered
             cursor = page.next_cursor
             if not cursor:
                 break
@@ -378,20 +456,41 @@ class McpConnection:
     ) -> Any:
         if not self.is_ready:
             raise McpClientError(f"MCP endpoint {self.config.name} is not connected")
-        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-        await self._queue.put(
-            _Request(kind="call", future=future, tool=name, arguments=arguments, timeout=timeout)
-        )
-        try:
-            return await asyncio.wait_for(
-                future, timeout=timeout or self.config.call_timeout_seconds
+        async with self._call_semaphore:
+            future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+            await self._queue.put(
+                _Request(kind="call", future=future, tool=name, arguments=arguments, timeout=timeout)
             )
-        except TimeoutError as exc:
-            future.cancel()
-            raise McpTimeoutError(
-                f"MCP tool {name!r} on {self.config.name} exceeded "
-                f"{timeout or self.config.call_timeout_seconds:.0f}s"
-            ) from exc
+            try:
+                result = await asyncio.wait_for(
+                    future, timeout=timeout or self.config.call_timeout_seconds
+                )
+            except TimeoutError as exc:
+                future.cancel()
+                raise McpTimeoutError(
+                    f"MCP tool {name!r} on {self.config.name} exceeded "
+                    f"{timeout or self.config.call_timeout_seconds:.0f}s"
+                ) from exc
+            self._enforce_response_limit(name, result)
+            return result
+
+    def _enforce_response_limit(self, tool_name: str, result: Any) -> None:
+        limit = self.config.max_response_bytes
+        if limit <= 0 or result is None:
+            return
+        try:
+            payload = (
+                result.model_dump(mode="json")
+                if hasattr(result, "model_dump")
+                else result
+            )
+            encoded = json.dumps(payload, default=str).encode("utf-8", errors="replace")
+        except Exception:
+            encoded = str(result).encode("utf-8", errors="replace")
+        if len(encoded) > limit:
+            raise McpClientError(
+                f"MCP tool {tool_name!r} response ({len(encoded)} bytes) exceeded limit ({limit} bytes)"
+            )
 
     async def refresh_tools(self) -> dict[str, McpTool]:
         if not self.is_ready:
@@ -490,13 +589,40 @@ class McpClientManager:
                 await self.invalidate(config.name)
             raise
 
+    async def call_allowed_tool(
+        self,
+        config: McpTransportConfig,
+        allowlist: Iterable[str],
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        """Call a remote tool only when present in the explicit allowlist with valid metadata."""
+
+        allowed = frozenset(allowlist)
+        if name not in allowed:
+            raise UnsupportedOperationError(
+                f"remote MCP tool {name!r} is not in WireFox's explicit allowlist for {config.name}"
+            )
+        connection = await self.connection(config)
+        tool = connection.tools.get(name)
+        if tool is None:
+            raise UnsupportedOperationError(
+                f"remote MCP tool {name!r} is not advertised by {config.name}"
+            )
+        if not tool.name_valid or not tool.schema_valid:
+            raise McpClientError(
+                f"remote MCP tool {name!r} on {config.name} failed schema/name validation"
+            )
+        return await self.call_tool(config, name, arguments, timeout=timeout)
+
     async def close(self) -> None:
         async with self._manager_lock:
-            connections = list(self._connections.values())
-            self._connections.clear()
-        for connection in connections:
+            names = list(self._connections)
+        for name in names:
             with contextlib.suppress(BaseException):
-                await connection.close()
+                await self.invalidate(name)
 
     def snapshot(self) -> dict[str, Any]:
         return {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -76,8 +77,16 @@ class ApprovalService:
         fingerprint = approval_fingerprint(engagement_id, tool, operation, target, params)
         approval_id = stable_id("apr", engagement_id, fingerprint)
         existing = await self.store.get_approval(approval_id)
-        if existing and existing.status in {ApprovalStatus.PENDING, ApprovalStatus.APPROVED}:
-            return existing
+        now = datetime.now(UTC)
+        if existing:
+            if existing.status is ApprovalStatus.PENDING:
+                return existing
+            if existing.status is ApprovalStatus.APPROVED:
+                if existing.expires_at and existing.expires_at > now:
+                    return existing
+                existing.status = ApprovalStatus.EXPIRED
+                await self.store.update_approval(existing)
+            approval_id = stable_id("apr", engagement_id, fingerprint, secrets.token_hex(8))
 
         risk = RISK_BY_SAFETY.get(safety, Severity.MEDIUM)
         plan = {
@@ -146,7 +155,7 @@ class ApprovalService:
         await self.store.update_approval(record)
         return record
 
-    async def verify_and_consume(
+    async def verify_only(
         self,
         approval_id: str,
         *,
@@ -171,9 +180,31 @@ class ApprovalService:
             raise ApprovalInvalidError(
                 "approval does not match the requested target/operation/parameters; request a new approval"
             )
-        record.status = ApprovalStatus.CONSUMED
-        await self.store.update_approval(record)
         return record
+
+    async def verify_and_consume(
+        self,
+        approval_id: str,
+        *,
+        engagement_id: str,
+        tool: str,
+        operation: str,
+        target: str,
+        params: dict[str, Any],
+    ) -> ApprovalRecord:
+        expected = approval_fingerprint(engagement_id, tool, operation, target, params)
+        outcome, record = await self.store.consume_approval(approval_id, expected, datetime.now(UTC))
+        if outcome == "consumed" and record is not None:
+            return record
+        if outcome == "not_found" or record is None:
+            raise ApprovalInvalidError(f"approval not found: {approval_id}")
+        if outcome == "invalid_status":
+            raise ApprovalInvalidError(f"approval is not usable (status={record.status.value})")
+        if outcome == "expired":
+            raise ApprovalInvalidError("approval has expired")
+        raise ApprovalInvalidError(
+            "approval does not match the requested target/operation/parameters; request a new approval"
+        )
 
     async def get(self, approval_id: str) -> ApprovalRecord | None:
         return await self.store.get_approval(approval_id)

@@ -138,9 +138,9 @@ class HttpClient:
                 if attempt < attempts:
                     await asyncio.sleep(self._backoff(attempt))
                     continue
-                raise ExecutionError(f"HTTP request failed for {safe_url}: {exc}") from exc
+                raise ExecutionError(f"HTTP request failed for {safe_url}: {redact_text(str(exc))}") from exc
 
-        raise ExecutionError(f"HTTP request failed for {safe_url}: {last_error}")
+        raise ExecutionError(f"HTTP request failed for {safe_url}: {redact_text(str(last_error or ''))}")
 
     async def get_json(self, url: str, **kwargs: Any) -> Any:
         response = await self.request("GET", url, **kwargs)

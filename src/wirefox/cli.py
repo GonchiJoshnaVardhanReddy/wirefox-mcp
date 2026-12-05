@@ -18,10 +18,12 @@ import typer
 from wirefox.core.config import get_settings
 from wirefox.core.engagement import close_engagement, create_engagement, engagement_summary
 from wirefox.core.errors import WireFoxError
+from wirefox.core.sanitization import redact_text, redact_value
 from wirefox.schemas.common import ApprovalStatus
 from wirefox.server.app import create_server
 from wirefox.server.context import AppContext, create_app_context
 from wirefox.server.http import run_http
+from wirefox.utils.logging import configure_logging
 
 app = typer.Typer(
     name="wirefox",
@@ -53,9 +55,9 @@ def _guard(fn: Callable[..., Any]) -> Callable[..., Any]:
         try:
             return fn(*args, **kwargs)
         except WireFoxError as exc:
-            typer.secho(f"error [{exc.code}]: {exc.message}", fg=typer.colors.RED, err=True)
+            typer.secho(f"error [{exc.code}]: {redact_text(exc.message)}", fg=typer.colors.RED, err=True)
             if exc.details:
-                typer.secho(json.dumps(exc.details, indent=2, default=str), err=True)
+                typer.secho(json.dumps(redact_value(exc.details), indent=2, default=str), err=True)
             raise typer.Exit(code=1) from exc
 
     return wrapper
@@ -63,7 +65,9 @@ def _guard(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 @asynccontextmanager
 async def _context() -> AsyncIterator[AppContext]:
-    context = await create_app_context(get_settings())
+    settings = get_settings()
+    configure_logging(settings)
+    context = await create_app_context(settings)
     try:
         yield context
     finally:
@@ -169,6 +173,14 @@ def engagement_create(
     exclude_ip_range: list[str] = typer.Option([], "--exclude-ip-range", help="Excluded CIDR. Repeatable."),
     allow_method: list[str] = typer.Option([], "--allow-method", help="Allowed testing method. Repeatable."),
     deny_method: list[str] = typer.Option([], "--deny-method", help="Disallowed testing method. Repeatable."),
+    authorize: list[str] = typer.Option(
+        [],
+        "--authorize",
+        help=(
+            "Authorize a non-network target as kind:value, for example "
+            "path:/workspace/app or repository:github.com/acme/app. Repeatable."
+        ),
+    ),
     days: int = typer.Option(30, "--days", min=1, max=365, help="Authorization lifetime in days."),
     policy: str = typer.Option(
         "manual_for_intrusive",
@@ -192,6 +204,15 @@ def engagement_create(
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
+    authorized_targets: dict[str, list[str]] = {}
+    for entry in authorize:
+        kind, separator, value = entry.partition(":")
+        if not separator or not kind.strip() or not value.strip():
+            raise typer.BadParameter(
+                f"invalid --authorize value {entry!r}; expected kind:value", param_hint="--authorize"
+            )
+        authorized_targets.setdefault(kind.strip().lower(), []).append(value.strip())
+
     async def run() -> dict[str, Any]:
         async with _context() as ctx:
             engagement = await create_engagement(
@@ -203,6 +224,7 @@ def engagement_create(
                 excluded_ip_ranges=exclude_ip_range,
                 allowed_methods=allow_method,
                 disallowed_methods=deny_method,
+                authorized_targets=authorized_targets or None,
                 expires_in_days=days,
                 approval_policy=policy,
                 max_concurrency=max_concurrency,
@@ -217,7 +239,11 @@ def engagement_create(
                 operation="create",
                 engagement_id=engagement.id,
                 target=organization,
-                params={"domains": engagement.domains, "ip_ranges": engagement.ip_ranges},
+                params={
+                    "domains": engagement.domains,
+                    "ip_ranges": engagement.ip_ranges,
+                    "authorized_targets": engagement.authorized_targets,
+                },
                 session_id="cli",
                 scope_allowed=True,
                 scope_reason="engagement created from operator CLI",

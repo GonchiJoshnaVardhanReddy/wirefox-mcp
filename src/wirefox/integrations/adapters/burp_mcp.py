@@ -35,6 +35,7 @@ from wirefox.core.errors import (
 )
 from wirefox.core.permissions import INTRUSIVE_VALIDATION, TRAFFIC_ANALYSIS
 from wirefox.core.sanitization import redact_text, redact_value
+from wirefox.core.validation import is_domain_within_scope
 from wirefox.integrations.base import (
     AdapterOutput,
     Artifact,
@@ -107,6 +108,8 @@ _METHOD = re.compile(r"^[A-Z!#$%&'*+.^_`|~-]{1,32}$")
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$")
 _STATUS_LINE = re.compile(r"^HTTP/\d(?:\.\d)?\s+(\d{3})(?:\s+(.*))?$")
 _REQUEST_LINE = re.compile(r"^(\S+)\s+(\S+)\s+(HTTP/\d(?:\.\d)?)$")
+_STRICT_HTTP_VERSIONS = frozenset({"HTTP/1.0", "HTTP/1.1"})
+_HEADER_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SENSITIVE_HEADER = re.compile(
     r"(?i)(authorization|cookie|token|api[_-]?key|secret|session|password|credential)"
 )
@@ -142,7 +145,25 @@ def _header_values(headers: tuple[tuple[str, str], ...], name: str) -> list[str]
     return [value for key, value in headers if key.lower() == lowered]
 
 
-def _split_head_body(raw: str) -> tuple[list[str], str]:
+def _split_head_body(raw: str, *, strict: bool = False) -> tuple[list[str], str]:
+    if strict:
+        if "\r\n\r\n" in raw:
+            head, body = raw.split("\r\n\r\n", 1)
+            stripped = head.replace("\r\n", "")
+            if "\r" in stripped or "\n" in stripped:
+                raise InputValidationError("HTTP request head contains bare CR or LF character")
+            return head.split("\r\n"), body
+        elif "\n\n" in raw and "\r" not in raw:
+            head, body = raw.split("\n\n", 1)
+            return head.split("\n"), body
+        else:
+            head, body = raw, ""
+            if "\r" in head:
+                stripped = head.replace("\r\n", "")
+                if "\r" in stripped or "\n" in stripped:
+                    raise InputValidationError("HTTP request head contains bare CR or LF character")
+                return head.split("\r\n"), body
+            return head.split("\n"), body
     if "\r\n\r\n" in raw:
         head, body = raw.split("\r\n\r\n", 1)
     elif "\n\n" in raw:
@@ -152,41 +173,54 @@ def _split_head_body(raw: str) -> tuple[list[str], str]:
     return head.replace("\r\n", "\n").split("\n"), body
 
 
-def _parse_headers(lines: list[str]) -> tuple[tuple[str, str], ...]:
+def _parse_headers(lines: list[str], *, strict: bool = False) -> tuple[tuple[str, str], ...]:
     parsed: list[list[str]] = []
     for line in lines:
-        if not line.strip():
-            continue
-        if line[0] in " \t" and parsed:
-            parsed[-1][1] = f"{parsed[-1][1]} {line.strip()}"
-            continue
+        if strict:
+            if not line:
+                raise InputValidationError("HTTP request header section contains a blank line")
+            if line[0] in " \t":
+                raise InputValidationError("obsolete folded HTTP header lines (obs-fold) are not permitted")
+        else:
+            if not line.strip():
+                continue
+            if line[0] in " \t" and parsed:
+                parsed[-1][1] = f"{parsed[-1][1]} {line.strip()}"
+                continue
         if ":" not in line:
             raise InputValidationError(f"malformed HTTP header line: {line[:120]!r}")
-        name, value = line.split(":", 1)
-        name = name.strip()
+        raw_name, value = line.split(":", 1)
+        if strict and raw_name != raw_name.strip():
+            raise InputValidationError("HTTP header name contains illegal whitespace before ':'")
+        name = raw_name.strip()
         if not _HEADER_NAME.match(name):
             raise InputValidationError(f"invalid HTTP header name: {name[:80]!r}")
+        if strict and _HEADER_CTRL.search(value):
+            raise InputValidationError(f"header {name!r} contains control characters")
         parsed.append([name, value.strip()])
     return tuple((name, value) for name, value in parsed)
 
 
-def _parse_request(raw: str) -> ParsedRequest:
-    lines, body = _split_head_body(raw)
+def _parse_request(raw: str, *, strict: bool = False) -> ParsedRequest:
+    lines, body = _split_head_body(raw, strict=strict)
     if not lines or not lines[0].strip():
         raise InputValidationError("HTTP request is empty")
-    match = _REQUEST_LINE.match(lines[0].strip())
+    request_line = lines[0] if strict else lines[0].strip()
+    match = _REQUEST_LINE.match(request_line)
     if match is None:
         raise InputValidationError("HTTP request has no valid request line")
     method, target, version = match.groups()
+    if strict and version not in _STRICT_HTTP_VERSIONS:
+        raise InputValidationError(f"unsupported HTTP version for Burp HTTP/1.x request: {version!r}")
     if not _METHOD.match(method):
         raise InputValidationError(f"invalid HTTP method: {method!r}")
-    if any(char in target for char in "\x00\r\n"):
+    if any(char in target for char in "\x00\r\n") or (strict and _HEADER_CTRL.search(target)):
         raise InputValidationError("HTTP request target contains control characters")
     return ParsedRequest(
         method=method,
         target=target,
         version=version,
-        headers=_parse_headers(lines[1:]),
+        headers=_parse_headers(lines[1:], strict=strict),
         body=body,
     )
 
@@ -219,7 +253,7 @@ def _format_host(host: str, port: int, scheme: str) -> str:
 
 def _parse_host_header(value: str) -> tuple[str, int | None]:
     parts = urlsplit("//" + value.strip())
-    if parts.username or parts.password or parts.path not in {"", "/"} or parts.query or parts.fragment:
+    if parts.username or parts.password or parts.path or parts.query or parts.fragment:
         raise InputValidationError("Host header must contain only a hostname and optional port")
     if not parts.hostname:
         raise InputValidationError("Host header has no hostname")
@@ -228,6 +262,8 @@ def _parse_host_header(value: str) -> tuple[str, int | None]:
         port = parts.port
     except (UnicodeError, ValueError) as exc:
         raise InputValidationError("Host header contains an invalid hostname or port") from exc
+    if port == 0:
+        raise InputValidationError("Host header contains an invalid port")
     return host, port
 
 
@@ -445,7 +481,7 @@ class BurpSuiteAdapter(BaseAdapter):
         ),
         docs_url="https://portswigger.net/burp/documentation/desktop/mcp",
         license="Commercial",
-        verification="template",
+        verification="fixture_tested",
         target_kinds=("url", "domain", "other"),
     )
 
@@ -655,6 +691,7 @@ class BurpSuiteAdapter(BaseAdapter):
                 url=url,
                 connect_timeout_seconds=float(self.settings.burp_suite_connect_timeout_seconds),
                 call_timeout_seconds=float(self.settings.burp_suite_call_timeout_seconds),
+                max_response_bytes=int(self.settings.burp_suite_max_output_bytes),
                 client_name="wirefox-mcp",
                 client_version=self.settings.app_version,
             )
@@ -671,6 +708,7 @@ class BurpSuiteAdapter(BaseAdapter):
             env=self.settings.tool_environment(),
             connect_timeout_seconds=float(self.settings.burp_suite_connect_timeout_seconds),
             call_timeout_seconds=float(self.settings.burp_suite_call_timeout_seconds),
+            max_response_bytes=int(self.settings.burp_suite_max_output_bytes),
             client_name="wirefox-mcp",
             client_version=self.settings.app_version,
         )
@@ -726,8 +764,23 @@ class BurpSuiteAdapter(BaseAdapter):
                 float(ctx.timeout_seconds),
             ),
         )
+        call_allowed = getattr(self.mcp_clients, "call_allowed_tool", None)
         try:
-            result = await connection.call_tool(tool, arguments, timeout=timeout)
+            if callable(call_allowed):
+                result = await call_allowed(
+                    self._transport_config(),
+                    ALLOWED_REMOTE_TOOLS,
+                    tool,
+                    arguments,
+                    timeout=timeout,
+                )
+            else:
+                meta = connection.tools.get(tool)
+                if meta is None or not meta.name_valid or not meta.schema_valid:
+                    raise McpClientError(
+                        f"remote MCP tool {tool!r} on burp_suite failed schema/name validation"
+                    )
+                result = await connection.call_tool(tool, arguments, timeout=timeout)
         except McpTimeoutError:
             raise
         except McpClientError as exc:
@@ -1067,14 +1120,26 @@ class BurpSuiteAdapter(BaseAdapter):
         items, unparsed, end = _split_history_items(text)
         matched: list[dict[str, Any]] = []
         filtered = 0
+        host_token_re = re.compile(rf"(?<![A-Za-z0-9.-]){re.escape(target_host)}(?![A-Za-z0-9.-])", re.IGNORECASE)
         for item in items:
             payload = str(item.get("payload") or "")
             notes = str(item.get("notes") or "")
-            haystack = f"{payload}\n{notes}".lower()
-            if target_host not in haystack:
+            haystack = f"{payload}\n{notes}"
+            if not host_token_re.search(haystack):
                 filtered += 1
                 continue
-            if regex and not re.search(regex, haystack):
+            excluded = False
+            for ex in ctx.engagement.excluded_domains:
+                ex_re = re.compile(rf"(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]+\.)*{re.escape(ex)}(?![A-Za-z0-9.-])", re.IGNORECASE)
+                if ex_re.search(haystack):
+                    excluded = True
+                    break
+            if excluded or not is_domain_within_scope(
+                target_host, ctx.engagement.domains, ctx.engagement.excluded_domains
+            ):
+                filtered += 1
+                continue
+            if regex and not re.search(regex, haystack, re.IGNORECASE):
                 filtered += 1
                 continue
             matched.append(item)
@@ -1166,6 +1231,7 @@ class BurpSuiteAdapter(BaseAdapter):
                 )
                 continue
             url, host, _port, scheme_inferred = attribution
+            safe_url = redact_text(url, limit=2000)
             allowed, reason = await self._scope_allowed(ctx, url)
             if not allowed:
                 filtered += 1
@@ -1194,7 +1260,7 @@ class BurpSuiteAdapter(BaseAdapter):
             results.append(
                 ctx.item(
                     "http_exchange",
-                    f"{parsed_request.method if parsed_request else 'UNKNOWN'} {url}",
+                    f"{parsed_request.method if parsed_request else 'UNKNOWN'} {safe_url}",
                     "burp_suite",
                     attributes=attributes,
                 )
@@ -1202,7 +1268,7 @@ class BurpSuiteAdapter(BaseAdapter):
             raw_parts.append(
                 "\n".join(
                     [
-                        f"=== {parsed_request.method if parsed_request else 'UNKNOWN'} {url} ===",
+                        f"=== {parsed_request.method if parsed_request else 'UNKNOWN'} {safe_url} ===",
                         f"status: {status if status is not None else 'unparsed'}",
                         f"scheme_inferred: {scheme_inferred}",
                         "",
@@ -1327,6 +1393,10 @@ class BurpSuiteAdapter(BaseAdapter):
 
     async def _repeater_create(self, ctx: ExecutionContext) -> AdapterOutput:
         content, target_url, host, port, scheme, _parsed = self._build_request(ctx)
+        if ctx.scope is not None:
+            allowed, reason = await self._scope_allowed(ctx, target_url)
+            if not allowed:
+                raise ScopeDeniedError(reason, details={"target": target_url})
         tab_name = ctx.params.get("tab_name")
         if tab_name is not None:
             tab_name = str(tab_name)[:200]
@@ -1671,9 +1741,13 @@ class BurpSuiteAdapter(BaseAdapter):
                 raise InputValidationError("content contains a NUL byte")
             if len(raw_content.encode("utf-8", errors="replace")) > self.settings.burp_suite_max_request_bytes:
                 raise InputValidationError("content exceeds the configured Burp request size limit")
-            parsed = _parse_request(raw_content)
+            parsed = _parse_request(raw_content, strict=True)
             self._validate_raw_request(parsed, target_url, host, port, scheme)
-            return raw_content, target_url, host, port, scheme, parsed
+            # Re-serialize canonically so Burp receives the exact parsed AST without smuggling differentials.
+            canonical_lines = [f"{parsed.method} {parsed.target} {parsed.version}"]
+            canonical_lines.extend(f"{name}: {value}" for name, value in parsed.headers)
+            canonical = "\r\n".join(canonical_lines) + "\r\n\r\n" + parsed.body
+            return canonical, target_url, host, port, scheme, parsed
 
         method = str(params.get("method") or "GET").upper()
         if not _METHOD.match(method):
@@ -1690,8 +1764,10 @@ class BurpSuiteAdapter(BaseAdapter):
             absolute = urlsplit(path)
             if absolute.username or absolute.password:
                 raise InputValidationError("absolute request target must not contain credentials")
+            if absolute.port == 0:
+                raise InputValidationError("absolute request target has an invalid port")
             try:
-                absolute_port = absolute.port or (443 if absolute.scheme == "https" else 80)
+                absolute_port = absolute.port if absolute.port is not None else (443 if absolute.scheme == "https" else 80)
             except ValueError as exc:
                 raise InputValidationError("absolute request target has an invalid port") from exc
             if (
@@ -1724,7 +1800,7 @@ class BurpSuiteAdapter(BaseAdapter):
                 )
             if lowered == "host":
                 header_host, header_port = _parse_host_header(header_value)
-                expected_port = header_port or (443 if scheme == "https" else 80)
+                expected_port = header_port if header_port is not None else (443 if scheme == "https" else 80)
                 if header_host != host or expected_port != port:
                     raise InputValidationError(
                         "Host header does not match the authorized target host and port"
@@ -1760,6 +1836,8 @@ class BurpSuiteAdapter(BaseAdapter):
         port: int,
         scheme: str,
     ) -> None:
+        if parsed.method == "CONNECT":
+            raise InputValidationError("CONNECT requests are not supported")
         target = parsed.target
         if target.startswith(("http://", "https://")):
             absolute = urlsplit(target)
@@ -1767,8 +1845,10 @@ class BurpSuiteAdapter(BaseAdapter):
                 raise InputValidationError(
                     "absolute request target must not contain credentials"
                 )
+            if absolute.port == 0:
+                raise InputValidationError("absolute request target has an invalid port")
             try:
-                absolute_port = absolute.port or (443 if absolute.scheme == "https" else 80)
+                absolute_port = absolute.port if absolute.port is not None else (443 if absolute.scheme == "https" else 80)
             except ValueError as exc:
                 raise InputValidationError(
                     "absolute request target has an invalid port"
@@ -1784,17 +1864,18 @@ class BurpSuiteAdapter(BaseAdapter):
         elif not target.startswith("/") and not (parsed.method == "OPTIONS" and target == "*"):
             raise InputValidationError("request target must be origin-form (start with '/')")
         hosts = _header_values(parsed.headers, "host")
-        if len(hosts) > 1:
-            raise InputValidationError("request contains multiple Host headers")
-        if not hosts and parsed.version == "HTTP/1.1":
-            raise InputValidationError("HTTP/1.1 requests must include exactly one Host header")
-        if hosts:
-            header_host, header_port = _parse_host_header(hosts[0])
-            expected_port = header_port or (443 if scheme == "https" else 80)
-            if header_host != host or expected_port != port:
-                raise InputValidationError(
-                    "Host header does not match the authorized target host and port"
-                )
+        if len(hosts) != 1:
+            raise InputValidationError(
+                "HTTP requests must include exactly one Host header"
+                if len(hosts) == 0
+                else "request contains multiple Host headers"
+            )
+        header_host, header_port = _parse_host_header(hosts[0])
+        expected_port = header_port if header_port is not None else (443 if scheme == "https" else 80)
+        if header_host != host or expected_port != port:
+            raise InputValidationError(
+                "Host header does not match the authorized target host and port"
+            )
         transfer_encoding = _header_values(parsed.headers, "transfer-encoding")
         if transfer_encoding:
             raise InputValidationError("Transfer-Encoding is not supported for Burp HTTP requests")
@@ -1802,10 +1883,10 @@ class BurpSuiteAdapter(BaseAdapter):
         if content_lengths:
             if len(content_lengths) > 1:
                 raise InputValidationError("request contains multiple Content-Length headers")
-            try:
-                declared = int(content_lengths[0])
-            except ValueError as exc:
-                raise InputValidationError("Content-Length is not an integer") from exc
+            raw_cl = content_lengths[0].strip()
+            if not raw_cl.isascii() or not raw_cl.isdigit():
+                raise InputValidationError("Content-Length is not a non-negative integer")
+            declared = int(raw_cl)
             actual = len(parsed.body.encode("utf-8", errors="replace"))
             if declared != actual:
                 raise InputValidationError(

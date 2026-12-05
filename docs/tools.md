@@ -38,11 +38,13 @@ wirefox engagement create --org "Example Corp" --domain example.com --days 14
 
 | Tool | Parameters | Purpose |
 | --- | --- | --- |
-| `integrations_list` | `module`, `execution`, `safety`, `status`, `deep=false`, `refresh=false` | Filter the 103-entry catalogue |
-| `integration_status` | `tool`, `deep=false`, `refresh=false` | Readiness, reason, credentials and verification level |
+| `integrations_list` | `module`, `execution`, `safety`, `status`, `deep=false`, `refresh=false` | Filter the 186-entry catalogue |
+| `integration_status` | `tool`, `deep=false`, `refresh=false` | Readiness, reason, credentials, verification level, `implementation_stage`, OS support and limitations |
 | `integration_describe` | `tool` | Operations, target kinds, methods, safety and approval requirements. MCP adapters also include adapter-specific details |
 
-Status values: `READY`, `NOT_INSTALLED`, `MISSING_DEPENDENCY`, `API_KEY_REQUIRED`, `CONFIGURATION_ERROR`, `DISABLED`, `UNSUPPORTED`, `HEALTH_CHECK_FAILED`.
+Status values: `READY`, `NOT_INSTALLED`, `MISSING_DEPENDENCY`, `API_KEY_REQUIRED`, `CONFIGURATION_ERROR`, `DISABLED`, `MANUAL`, `UNSUPPORTED`, `HEALTH_CHECK_FAILED` (plus reserved lifecycle states `REGISTERED` and `IMPLEMENTED`).
+
+Notice `caido_mcp` (`Caido MCP`) also exposes read-only `caido_capabilities`, `caido_health_check`, `proxy_history_search`, `proxy_history_read`, `findings_list`, `sitemap_list` and `scope_list` operations. See [Caido MCP](caido-mcp.md).
 
 ### Burp Suite MCP operations
 
@@ -166,6 +168,7 @@ Audit records contain redacted parameters and scope/approval outcomes. They are 
 | `wirefox://engagement/{id}/summary` | Per-engagement summary |
 | `wirefox://docs/operating-rules` | Agent operating contract |
 | `wirefox://docs/quickstart` | Minimal safe workflow |
+| `wirefox://standards` | CVSS / OWASP / OpenAPI reference catalog |
 
 ## Prompts
 

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast, get_args
 
 from wirefox.core.errors import InputValidationError
 from wirefox.core.permissions import ALL_METHODS
-from wirefox.core.validation import normalize_target
+from wirefox.core.validation import TargetKind, normalize_target
 from wirefox.schemas.common import stable_id
 from wirefox.schemas.scopes import ApprovalPolicy, Engagement
 from wirefox.storage.base import Store
@@ -42,6 +42,39 @@ def _normalize_networks(values: list[str], label: str) -> list[str]:
     return sorted(set(cleaned))
 
 
+_AUTHORIZABLE_KINDS = frozenset(get_args(TargetKind))
+
+
+def _normalize_authorized_targets(values: dict[str, list[str]] | None) -> dict[str, list[str]]:
+    cleaned: dict[str, list[str]] = {}
+    for kind, entries in (values or {}).items():
+        key = kind.strip().lower()
+        if key not in _AUTHORIZABLE_KINDS:
+            raise InputValidationError(
+                f"unknown authorized target kind: {kind!r}",
+                details={"allowed_kinds": sorted(_AUTHORIZABLE_KINDS)},
+            )
+        normalized_entries: list[str] = []
+        for entry in entries:
+            text = entry.strip()
+            if not text:
+                continue
+            if "*" in text or "?" in text:
+                raise InputValidationError(
+                    f"wildcard patterns are not permitted in authorized {key} targets: {entry!r}"
+                )
+            try:
+                normalized = normalize_target(text, kind_hint=cast(TargetKind, key))
+            except Exception as exc:
+                raise InputValidationError(
+                    f"invalid authorized {key} target {entry!r}: {exc}"
+                ) from exc
+            normalized_entries.append(normalized.normalized)
+        if normalized_entries:
+            cleaned[key] = sorted(set(normalized_entries))
+    return cleaned
+
+
 def _normalize_methods(values: list[str]) -> list[str]:
     methods = sorted({value.strip() for value in values if value.strip()})
     unknown = [method for method in methods if method not in ALL_METHODS]
@@ -63,6 +96,7 @@ async def create_engagement(
     excluded_ip_ranges: list[str] | None = None,
     allowed_methods: list[str] | None = None,
     disallowed_methods: list[str] | None = None,
+    authorized_targets: dict[str, list[str]] | None = None,
     expires_in_days: int = 30,
     approval_policy: str = "manual_for_intrusive",
     max_concurrency: int = 2,
@@ -79,8 +113,11 @@ async def create_engagement(
         raise InputValidationError("expires_in_days must be between 1 and 365")
     clean_domains = _normalize_domains(domains or [], "domain")
     clean_ranges = _normalize_networks(ip_ranges or [], "IP range")
-    if not clean_domains and not clean_ranges:
-        raise InputValidationError("at least one authorized domain or IP range is required")
+    clean_authorized = _normalize_authorized_targets(authorized_targets)
+    if not clean_domains and not clean_ranges and not clean_authorized:
+        raise InputValidationError(
+            "at least one authorized domain, IP range or explicit target authorization is required"
+        )
     try:
         policy = ApprovalPolicy(approval_policy)
     except ValueError as exc:
@@ -107,6 +144,7 @@ async def create_engagement(
         excluded_ip_ranges=_normalize_networks(excluded_ip_ranges or [], "excluded IP range"),
         allowed_methods=_normalize_methods(allowed_methods or []),
         disallowed_methods=_normalize_methods(disallowed_methods or []),
+        authorized_targets=clean_authorized,
         max_concurrency=max(1, min(int(max_concurrency), 32)),
         max_rps=max(0.1, min(float(max_rps), 1000.0)),
         window_start=window_start,
@@ -137,6 +175,7 @@ def engagement_summary(engagement: Engagement) -> dict[str, Any]:
         "excluded_ip_ranges": engagement.excluded_ip_ranges,
         "allowed_methods": engagement.allowed_methods,
         "disallowed_methods": engagement.disallowed_methods,
+        "authorized_targets": engagement.authorized_targets,
         "approval_policy": engagement.approval_policy.value,
         "window_start": engagement.window_start.isoformat() if engagement.window_start else None,
         "window_end": engagement.window_end.isoformat() if engagement.window_end else None,

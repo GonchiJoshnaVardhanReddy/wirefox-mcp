@@ -42,11 +42,15 @@ Every operation, including passive OSINT that only contacts third parties, requi
 1. Emergency stop.
 2. Engagement existence, active state, expiry and testing window.
 3. Method deny-list, then method allow-list if one is configured.
-4. Target normalization for the operation's target kinds (domain, URL, IP, CIDR, path, image, account, email, username, other).
-5. Domain suffix matching against authorized domains, with explicit exclusions taking precedence.
-6. IP/CIDR containment against authorized ranges, with exclusions.
-7. Private, loopback, link-local and reserved address blocking unless the engagement explicitly allows private IPs and the global block is disabled.
-8. For active/intrusive network operations, DNS resolution and re-checking of every resolved address.
+4. Target normalization across the 19 `TargetKind` classes (`domain`, `url`, `ip`, `cidr`, `path`, `image`, `repository`, `package`, `cluster`, `device`, `interface`, `pcap`, `ad_domain`, `cloud_tenant`, `cloud_resource`, `account`, `email`, `username`, `other`).
+5. Domain/URL/IP/CIDR scope membership and private/reserved/CGNAT/loopback checks always run across both `network=True` and `network=False` operations, with explicit exclusions taking precedence.
+6. IP/CIDR containment against authorized ranges, with explicit private/reserved/CGNAT blocking (RFC 1918, RFC 6598 CGNAT, loopback, link-local, documentation/ULA/IPv4-mapped ranges) unless explicitly allowed.
+7. Non-network target checks against `authorized_targets`:
+   - `interface:<name>` and `device:<serial>` **always** require explicit exact engagement authorization (`wildcards * and ? are rejected`), regardless of `WIREFOX_REQUIRE_EXPLICIT_TARGET_AUTHORIZATION`, and can never be inferred from an authorized domain or CIDR.
+   - Other non-network target classes (including local `path` and `pcap` overrides supplied via parameters) honor per-class allow-lists when configured (or fail closed when `WIREFOX_REQUIRE_EXPLICIT_TARGET_AUTHORIZATION=true`).
+8. Private, loopback, link-local and reserved address blocking unless the engagement explicitly allows private IPs and the global block is disabled.
+9. For active, intrusive and sensitive network operations (`op.network=True`), DNS resolution (including OS resolver fallback) and re-checking of every resolved address, failing closed on unexpected resolution errors.
+10. Immediate pre-execution scope revalidation right before executing the adapter, followed by single-use atomic approval consumption, ensuring time windows, revocation, exclusions or approvals cannot drift or race between approval creation and run time.
 
 Domain matching is suffix-aware (`api.example.com` matches `example.com`) but not naive substring matching. Exclusions are checked first.
 
@@ -110,34 +114,32 @@ wirefox emergency-stop --clear --by "Jane Operator" --reason "incident resolved"
 
 Use it when a target behaves unexpectedly, when authorization is withdrawn, or when a runaway workflow must stop.
 
-## Local MCP integrations (Burp Suite)
+## Local MCP integrations (Burp Suite & Caido)
 
-The Burp Suite adapter connects outbound to a local MCP endpoint. That endpoint
+The Burp Suite (`burp_suite`) and Caido (`caido_mcp`) adapters connect outbound to local MCP endpoints. That endpoint
 is an integration channel, not an authorized assessment target:
 
 - Only loopback endpoints are accepted by default. Remote endpoints require an
   explicit opt-in and HTTPS.
 - The connection does not relax private-IP, DNS or scope checks for operations
-  that send traffic to a target. Local-only operations such as
-  `repeater_create` still require an active engagement and an allowed method,
-  but skip target-membership and DNS checks because nothing is sent.
+  that send traffic to a target or stage target requests; operations such as
+  `repeater_create` still validate the target URL and domain exclusions against engagement scope.
 - WireFox calls only an explicit allowlist of remote tools. Remote tool names,
   descriptions and schemas are untrusted display data and cannot change policy.
-- Proxy and WebSocket history is post-filtered against the engagement before it
+- Proxy, sitemap and WebSocket history is post-filtered against the engagement before it
   is shown or stored. Unattributable and out-of-scope items are dropped.
-- `http_request` is intrusive and needs a human approval. Redirects are reported,
-  never followed.
+- In `burp_suite`, `http_request` is intrusive and needs a human approval; redirects are reported, never followed. `caido_mcp` enforces a strictly read-only remote allowlist and exposes no Repeater-send or proxy mutation tools.
 - Cookies, Authorization headers, API keys and session identifiers are redacted
   from model-visible output, logs, audit records and evidence.
-- Scanner, Collaborator, Intruder automation, intercept control, configuration
+- Burp Scanner, Collaborator, Intruder automation, intercept control, configuration
   editing and active-editor tools are not exposed. Burp Community does not have
   Scanner or Collaborator, and WireFox does not claim otherwise.
 
-See [Burp Suite Community](burp-community.md) for the full operation table.
+See [Burp Suite Community](burp-community.md) and [Caido MCP](caido-mcp.md) for the full operation tables.
 
 ## Manual-only capabilities
 
-The catalogue includes 52 operator-only tools across exploitation, C2, credential access, pivoting, wireless, phishing, mobile instrumentation and licensed scanners. They are visible so clients get an honest inventory. Execution returns:
+The catalogue includes 63 operator-only tools (`ToolState.MANUAL`) across exploitation, C2, credential access, pivoting, wireless, phishing, mobile instrumentation, Burp extensions (`inql`, `http_request_smuggler`, `autorize`, `param_miner`), un-sandboxable active fuzzers (`xsstrike`, `graphqlmap`, `ettercap`, `routersploit`), Windows/AD suites (`purple_knight`, `pingcastle`, `sysinternals`), `cloudmapper` and licensed enterprise scanners. They are visible with `ToolState.MANUAL` so clients get an honest inventory. Execution returns:
 
 - `success=false`
 - `error_code=MANUAL_HANDOFF`

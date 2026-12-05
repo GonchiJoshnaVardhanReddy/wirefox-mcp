@@ -23,6 +23,6 @@ async def test_workflow_steps_reference_registered_operations(settings: Settings
 
 
 def test_expected_workflows_exist() -> None:
-    assert set(WORKFLOWS) == {"passive_recon", "web_assessment", "web_content"}
+    assert set(WORKFLOWS) == {"passive_recon", "web_assessment", "web_content", "sbom_supply_chain"}
     for definition in WORKFLOWS.values():
         assert definition.description

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from wirefox.core.approval import ApprovalService
 from wirefox.core.config import Settings
 from wirefox.core.errors import NotFoundError
 from wirefox.core.execution import ExecutionService
+from wirefox.core.permissions import approval_required
 from wirefox.core.registry import IntegrationRegistry
+from wirefox.core.sanitization import redact_text, redact_value
+from wirefox.core.validation import TargetKind
 from wirefox.schemas.common import ApprovalStatus, stable_id, utcnow
 from wirefox.schemas.workflows import (
     StepStatus,
@@ -93,6 +96,24 @@ WORKFLOWS: dict[str, WorkflowDefinition] = {
             WorkflowStep("content", "ffuf", "directory_fuzz"),
         ),
     ),
+    "sbom_supply_chain": WorkflowDefinition(
+        name="sbom_supply_chain",
+        description=(
+            "Generate a CycloneDX SBOM with Syft, verify its SHA-256 evidence, "
+            "scan it with Grype, check dependencies with OSV-Scanner and scan for secrets."
+        ),
+        steps=(
+            WorkflowStep("sbom", "syft", "dir_sbom", params={"format": "cyclonedx-json"}),
+            WorkflowStep(
+                "grype_scan",
+                "grype",
+                "dir_scan",
+                params={"use_workflow_sbom": True},
+            ),
+            WorkflowStep("osv_scan", "osv_scanner", "dependency_scan"),
+            WorkflowStep("secrets", "detect_secrets", "secret_scan"),
+        ),
+    ),
 }
 
 
@@ -158,7 +179,7 @@ class WorkflowService:
             ],
             context={
                 "target": target,
-                "params": params or {},
+                "params": redact_value(params or {}),
                 "session_id": session_id,
                 "definition": definition.name,
             },
@@ -223,22 +244,46 @@ class WorkflowService:
                     continue
 
                 operation = spec.operations.get(step.operation)
+                step_kind_hint: TargetKind | None = (
+                    cast(TargetKind, operation.target_kinds[0])
+                    if operation and len(operation.target_kinds) == 1
+                    else None
+                )
+                step_params = {**step.params, **base_params}
+                engagement = await self.store.get_engagement(run.engagement_id)
+                policy = engagement.approval_policy.value if engagement is not None else "manual_for_intrusive"
                 needs_approval = bool(
                     operation
                     and (
                         operation.requires_approval
-                        or operation.safety.value in {"intrusive", "sensitive"}
+                        or operation.safety.value == "intrusive"
+                        or approval_required(operation.safety, operation.method, policy)
                     )
                 )
                 approval_id = resume_approval
                 resume_approval = None
                 if needs_approval and not approval_id:
+                    decision = await self.execution.scope.validate(
+                        run.engagement_id,
+                        targets[0],
+                        operation.method if operation else "passive_osint",
+                        network=bool(operation.network) if operation else True,
+                        resolve=False,
+                        kind_hint=step_kind_hint,
+                    )
+                    if not decision.allowed:
+                        state.status = StepStatus.FAILED
+                        state.error = decision.reason
+                        run.status = WorkflowStatus.FAILED
+                        run.error = decision.reason
+                        await self.store.update_workflow(run)
+                        return
                     approval = await self.approvals.request(
                         engagement_id=run.engagement_id,
                         tool=step.tool,
                         operation=step.operation,
                         target=targets[0],
-                        params=base_params,
+                        params=step_params,
                         safety=operation.safety if operation else spec.safety,
                         scope={"workflow_id": run.id, "workflow_step": step.name},
                     )
@@ -264,15 +309,18 @@ class WorkflowService:
                     targets = targets[:1]
                 aggregated: dict[str, Any] = {"targets": len(targets), "scans": []}
                 errors: list[str] = []
+                if step_params.pop("use_workflow_sbom", False) and run.context.get("sbom_evidence_id"):
+                    step_params["sbom_evidence_id"] = run.context["sbom_evidence_id"]
                 for item_target in targets:
                     result = await self.execution.execute(
                         tool=step.tool,
                         operation=step.operation,
                         target=item_target,
                         engagement_id=run.engagement_id,
-                        params=base_params,
+                        params=step_params,
                         approval_id=approval_id if needs_approval else None,
                         session_id=session_id,
+                        kind_hint=step_kind_hint,
                     )
                     aggregated["scans"].append(result.scan_id)
                     aggregated["results"] = aggregated.get("results", 0) + len(result.results)
@@ -280,6 +328,9 @@ class WorkflowService:
                     errors.extend(result.errors)
                     if result.scan_id:
                         state.scan_id = result.scan_id
+                    for ev in result.evidence:
+                        if "sbom" in ev.path.lower() and ev.kind == "tool_artifact":
+                            run.context["sbom_evidence_id"] = ev.id
                     collected = run.context.setdefault("collected", {})
                     for item in result.results:
                         if item.type not in {
@@ -324,7 +375,7 @@ class WorkflowService:
             run = await self.store.get_workflow(workflow_id)
             if run is not None:
                 run.status = WorkflowStatus.FAILED
-                run.error = f"{type(exc).__name__}: {exc}"
+                run.error = redact_text(f"{type(exc).__name__}: {exc}")
                 if run.current_step < len(run.steps):
                     run.steps[run.current_step].status = StepStatus.FAILED
                     run.steps[run.current_step].error = run.error
@@ -366,22 +417,24 @@ class WorkflowService:
         return run
 
     async def resume(self, workflow_id: str, *, approval_id: str | None = None) -> WorkflowRun:
-        run = await self.status(workflow_id)
-        if run.status is not WorkflowStatus.WAITING_APPROVAL:
-            raise NotFoundError(f"workflow is not waiting for approval: {run.status.value}")
-        if not approval_id:
-            stored = (run.context.get("approvals") or {}).get(str(run.current_step))
-            if not stored:
-                raise NotFoundError("no approval id is recorded for the waiting step")
-            approval_id = stored
-        run.status = WorkflowStatus.RUNNING
-        run.error = None
-        await self.store.update_workflow(run)
-        task = asyncio.create_task(self._run(workflow_id, resume_approval=approval_id))
         async with self._lock:
+            if workflow_id in self._tasks:
+                raise NotFoundError("workflow is already running")
+            run = await self.status(workflow_id)
+            if run.status is not WorkflowStatus.WAITING_APPROVAL:
+                raise NotFoundError(f"workflow is not waiting for approval: {run.status.value}")
+            if not approval_id:
+                stored = (run.context.get("approvals") or {}).get(str(run.current_step))
+                if not stored:
+                    raise NotFoundError("no approval id is recorded for the waiting step")
+                approval_id = stored
+            run.status = WorkflowStatus.RUNNING
+            run.error = None
+            await self.store.update_workflow(run)
+            task = asyncio.create_task(self._run(workflow_id, resume_approval=approval_id))
             self._tasks[workflow_id] = task
-        task.add_done_callback(lambda _: asyncio.create_task(self._forget(workflow_id)))
-        return run
+            task.add_done_callback(lambda _: asyncio.create_task(self._forget(workflow_id)))
+            return run
 
     async def close(self) -> None:
         async with self._lock:

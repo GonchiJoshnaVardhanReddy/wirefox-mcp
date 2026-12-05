@@ -12,14 +12,14 @@ services:
       WIREFOX_ENVIRONMENT: production
       WIREFOX_DATA_DIR: /data
       WIREFOX_DATABASE_URL: ${WIREFOX_DATABASE_URL:-sqlite+aiosqlite:////data/wirefox.db}
-      WIREFOX_MCP_HTTP_AUTH_TOKEN: ${WIREFOX_MCP_HTTP_AUTH_TOKEN:-}
+      WIREFOX_MCP_HTTP_AUTH_TOKEN: ${WIREFOX_MCP_HTTP_AUTH_TOKEN:?Set WIREFOX_MCP_HTTP_AUTH_TOKEN before starting wirefox}
       WIREFOX_ALLOWED_HOSTS: ${WIREFOX_ALLOWED_HOSTS:-127.0.0.1,localhost}
       WIREFOX_MCP_ALLOWED_ORIGINS: ${WIREFOX_MCP_ALLOWED_ORIGINS:-http://localhost:*,http://127.0.0.1:*}
       WIREFOX_LOG_JSON: "true"
     volumes:
       - wirefox-data:/data
     healthcheck:
-      test: ["CMD", "wirefox", "version"]
+      test: ["CMD", "wirefox", "doctor"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -36,7 +36,7 @@ services:
     environment:
       POSTGRES_DB: wirefox
       POSTGRES_USER: wirefox
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting postgres}
     volumes:
       - wirefox-postgres:/var/lib/postgresql/data
     healthcheck:

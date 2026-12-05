@@ -1,0 +1,68 @@
+# Installation Guide
+
+WireFox MCP requires **Python 3.12+**. External security binaries and third-party APIs are **not** bundled inside the package; adapters report `NOT_INSTALLED`, `API_KEY_REQUIRED` or `CONFIGURATION_ERROR` honestly until their dependency is present.
+
+## 1. Core Python Environment
+
+```bash
+git clone https://github.com/GonchiJoshnaVardhanReddy/wirefox-mcp.git
+cd wirefox-mcp
+python -m venv .venv
+
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+
+pip install -e ".[dev]"
+```
+
+Optional PostgreSQL support:
+
+```bash
+pip install -e ".[postgres]"
+```
+
+Initialize persistence and check runtime readiness:
+
+```bash
+cp .env.example .env
+wirefox db init
+wirefox doctor
+wirefox tools list --deep
+```
+
+## 2. Opt-In External Tool Installers
+
+WireFox never downloads or executes package managers automatically. Curated, profile-based opt-in helper scripts live under [`scripts/install/`](../scripts/install/README.md):
+
+| Platform | Script | Package / Runtime Managers |
+| --- | --- | --- |
+| Arch Linux | [`scripts/install/arch.sh`](../scripts/install/arch.sh) | `pacman`, `pipx`, `go install` |
+| Debian / Ubuntu | [`scripts/install/debian-ubuntu.sh`](../scripts/install/debian-ubuntu.sh) | `apt-get`, `pipx`, `go install` |
+| Windows | [`scripts/install/windows.ps1`](../scripts/install/windows.ps1) | `winget`, `pipx`, `go install` |
+
+Always preview changes before running them:
+
+```bash
+# POSIX
+bash scripts/install/debian-ubuntu.sh --profile recon --dry-run
+
+# Windows PowerShell
+.\scripts\install\windows.ps1 -Profile recon -DryRun
+```
+
+Profiles: `minimal`, `recon`, `web`, `code`, `cloud`, `net` (POSIX), and `all`.
+
+## 3. External Runtimes & Platform Notes
+
+- **Go (`1.22+`)**: Required if installing ProjectDiscovery (`subfinder`, `httpx`, `dnsx`, `naabu`, `nuclei`, `katana`), `dalfox`, `hakrawler`, `gospider`, `gowitness`, `gosec`, etc. via `go install`. Ensure `$GOPATH/bin` (`~/go/bin` or `%USERPROFILE%\go\bin`) is on `PATH`.
+- **Python `pipx`**: Recommended for isolated CLI tools (`bandit`, `checkov`, `detect-secrets`, `dirsearch`, `dnsgen`, `mitmproxy`, `schemathesis`, `sslyze`, `arjun`, `prowler`, `cloudsplaining`, `roadtools`, `drozer`).
+- **Node.js (`20+`)**: Optional, needed only for JS tooling or `npx` STDIO MCP servers such as Caido MCP.
+- **JDK (`17+`)**: Required by OWASP Dependency-Check (`dependency_check`), Ghidra (`analyzeHeadless` / `WIREFOX_GHIDRA_HEADLESS_PATH`) and Java-based Burp STDIO proxies.
+- **Linux / macOS-only tools**: `tcpdump`, `netdiscover`, `arp-scan` and `lynis` primarily target Unix/Linux systems. On Windows, WireFox keeps `netdiscover`/`arp-scan`/`tcpdump` as `NOT_INSTALLED` unless available via WSL/compatible wrappers, and surfaces OS compatibility in `os_support` metadata.
+- **TShark / Wireshark & ADB**: Cross-platform (`apt install tshark adb`, `pacman -S wireshark-cli android-tools`, or `winget install WiresharkFoundation.Wireshark`). Live network captures and mobile device inspection require mandatory explicit `--authorize interface:<name>` or `--authorize device:<serial>` scope entries.
+
+## 4. Docker Deployment
+
+The provided [`Dockerfile`](../Dockerfile) installs WireFox on `python:3.12-slim` with PostgreSQL support and an unprivileged `wirefox` user. No external security tools are installed inside the base image; extend it in your own `Dockerfile` if containerized tool execution is required. See [Deployment](deployment.md).

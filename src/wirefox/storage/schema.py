@@ -31,6 +31,7 @@ engagements = Table(
     Column("excluded_ip_ranges", JSON, nullable=False),
     Column("allowed_methods", JSON, nullable=False),
     Column("disallowed_methods", JSON, nullable=False),
+    Column("authorized_targets", JSON, nullable=False, default=dict),
     Column("max_concurrency", Integer, nullable=False, default=2),
     Column("max_rps", Float, nullable=False, default=5.0),
     Column("window_start", DateTime(timezone=True), nullable=True),
