@@ -40,6 +40,15 @@ WireFox automatically detects whether it is running on **Kali Linux**, **Arch Li
 - **No automatic installs**: WireFox never automatically installs, upgrades, replaces, or removes external security tools. Explicit operator approval is always required.
 - **API & MCP checks**: API adapters validate credentials/configuration without exposing secrets; MCP integrations (`burp_suite`, `caido_mcp`) report configured, enabled, and reachability state honestly.
 
+### Platform Support vs. Verified Testing Status
+
+| Category | Platforms | Current Status |
+| --- | --- | --- |
+| **Verified in build environment** | Windows 11 (`AMD64`, Python 3.15) | Live-verified via full `pytest` suite, `ruff`, `mypy`, `wirefox.exe` readiness commands, STDIO handshake, and `windows.ps1 -DryRun`. |
+| **Generally supported (portable Linux & POSIX logic)** | Kali Linux, Debian, Ubuntu, Arch Linux, generic Linux (e.g., Fedora/Alpine fallback to `linux`), macOS, Docker | Cross-distribution detection, fallback to generic `linux`, path discovery, and install guidance are implemented and verified in automated unit/integration tests with mocks; not yet live-executed on native Linux/macOS hosts in this workspace. |
+
+On unknown or non-Debian/non-Arch Linux distributions, WireFox automatically falls back to `environment="linux"` (`os="linux"`) and discovers existing binaries via `WIREFOX_BINARY_<KEY>`, `WIREFOX_TOOL_PATHS`, `PATH`, `/usr/local/bin`, `/usr/bin`, `/usr/sbin`, `/sbin`, `~/.local/bin`, `~/go/bin`, and `~/.cargo/bin` without requiring any specific package manager.
+
 ## 2. Opt-In External Tool Installers (Missing Tools Only)
 
 WireFox never downloads or executes package managers automatically. Curated, profile-based opt-in helper scripts live under [`scripts/install/`](../scripts/install/README.md). Each script checks for existing binaries first, skips ready tools without upgrading (`--no-upgrade` / `--needed`), verifies package existence (e.g. `apt-cache show` on Kali rather than assuming a package exists), and requires explicit operator approval (`--yes` / `-Yes` or confirmation prompt):

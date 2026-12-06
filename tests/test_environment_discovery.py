@@ -135,6 +135,30 @@ def test_detect_environment_variants(monkeypatch: pytest.MonkeyPatch) -> None:
     assert docker.is_docker is True
     assert docker.distro == "kali"
 
+    # Unknown Linux distributions (e.g. Fedora, Alpine, missing os-release) fall back to generic Linux
+    # and discovery never depends on a specific package manager being present.
+    for os_rel, expected_distro in (
+        ('ID=fedora\nPRETTY_NAME="Fedora Linux 41"\n', "fedora"),
+        ('ID=alpine\nPRETTY_NAME="Alpine Linux v3.20"\n', "alpine"),
+        ("", None),
+    ):
+        generic = detect_environment(
+            os_name="posix",
+            platform_system="Linux",
+            machine="x86_64",
+            os_release_text=os_rel,
+            dockerenv_exists=False,
+            containerenv_exists=False,
+            cgroup_text="",
+            environ={"HOME": "/home/user", "PATH": "/usr/local/bin:/usr/bin"},
+            which_fn=lambda _n: None,
+        )
+        assert generic.environment == "linux"
+        assert generic.os == "linux"
+        assert generic.distro == expected_distro
+        assert generic.package_manager is None
+        assert generic.available_managers == []
+
     # OS-specific guidance for Kali distinguishes httpx-toolkit & skips assumptions
     httpx_kali = get_install_guidance(
         key="httpx",
@@ -395,6 +419,107 @@ async def test_platform_search_directories_discovery_without_path(
         assert "v2.6.7" in (report.version or "")
     finally:
         await registry.close()
+
+
+async def test_generic_linux_cross_distro_discovery_independent_of_package_manager(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "linuxhome"
+    user_local_bin = fake_home / ".local" / "bin"
+    user_go_bin = fake_home / "go" / "bin"
+    user_cargo_bin = fake_home / ".cargo" / "bin"
+    ferox_bin = _make_fake_exec(user_local_bin / "feroxbuster")
+
+    linux_dirs = platform_search_directories(
+        os_family="linux",
+        environ={"HOME": str(fake_home)},
+        include_missing=True,
+    )
+    # Common Linux executable directories & user-managed binary directories are both present
+    for expected_dir in (
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        str(user_go_bin),
+        str(user_local_bin),
+        str(user_cargo_bin),
+    ):
+        assert any(os.path.normcase(p) == os.path.normcase(expected_dir) for p in linux_dirs)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    # Force POSIX directory discovery even when test suite runs on Windows
+    monkeypatch.setattr(
+        "wirefox.integrations.cli.platform_search_directories",
+        lambda os_family="linux": platform_search_directories(os_family="linux", environ={"HOME": str(fake_home)}),
+    )
+
+    def fake_which(name: str, path: str | None = None) -> str | None:
+        if path is None:
+            return str(tmp_path / "common" / "nmap") if name == "nmap" else None
+        for entry in path.split(os.pathsep):
+            cand = Path(entry) / name
+            if cand.is_file():
+                return str(cand)
+        return None
+
+    _make_fake_exec(tmp_path / "common" / "nmap")
+    custom_jq_like_trivy = _make_fake_exec(tmp_path / "opt" / "trivy-custom")
+    monkeypatch.setattr("shutil.which", fake_which)
+
+    class _MultiRunner:
+        async def run(self, argv: list[str], **kwargs: Any) -> CommandOutput:
+            exe = Path(argv[0]).name
+            if exe == "feroxbuster":
+                return CommandOutput(argv=argv, returncode=0, stdout="feroxbuster 2.11.0\n", stderr="", duration_ms=2)
+            if exe == "nmap":
+                return CommandOutput(argv=argv, returncode=0, stdout="Nmap version 7.95\n", stderr="", duration_ms=2)
+            if exe == "trivy-custom":
+                return CommandOutput(argv=argv, returncode=0, stdout="Version: 0.58.0\n", stderr="", duration_ms=2)
+            raise AssertionError(f"unexpected subprocess execution during discovery: {argv}")
+
+    fedora_no_pkg_env = detect_environment(
+        os_name="posix",
+        platform_system="Linux",
+        machine="x86_64",
+        os_release_text='ID=fedora\nPRETTY_NAME="Fedora Linux 41"\n',
+        dockerenv_exists=False,
+        containerenv_exists=False,
+        cgroup_text="",
+        environ={"HOME": str(fake_home), "PATH": "/usr/bin"},
+        which_fn=lambda _n: None,
+    )
+    assert fedora_no_pkg_env.environment == "linux"
+    assert fedora_no_pkg_env.package_manager is None
+
+    custom_settings = settings.model_copy(update={"tool_paths": {"trivy": str(custom_jq_like_trivy)}})
+    reg = build_registry(custom_settings, runner=_MultiRunner())
+    reg._environment_info = fedora_no_pkg_env
+    try:
+        ferox_rep = await reg.status("feroxbuster", deep=True, refresh=True)
+        assert ferox_rep.status is ToolState.READY
+        assert ferox_rep.resolved_path == str(ferox_bin.resolve())
+        assert ferox_rep.install_instructions is None
+
+        nmap_rep = await reg.status("nmap", deep=True, refresh=True)
+        assert nmap_rep.status is ToolState.READY
+        assert nmap_rep.discovery_source == "path"
+        assert nmap_rep.install_instructions is None
+
+        trivy_rep = await reg.status("trivy", deep=True, refresh=True)
+        assert trivy_rep.status is ToolState.READY
+        assert trivy_rep.discovery_source == "custom_config"
+        assert trivy_rep.install_instructions is None
+
+        plan = await reg.install_plan(profile="minimal", deep=True, refresh=True)
+        ready_keys = {item["key"] for item in plan["already_installed_skipped"]}
+        missing_keys = {item["key"] for item in plan["missing_to_install"]}
+        assert "nmap" in ready_keys
+        assert "nmap" not in missing_keys
+        assert plan["auto_install"] is False
+    finally:
+        await reg.close()
 
 
 async def test_dependency_validation_for_ghidra_codeql_and_cartography(

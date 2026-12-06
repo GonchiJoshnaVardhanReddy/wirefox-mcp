@@ -43,6 +43,7 @@ Most "AI pentest" wrappers let the model decide what is in scope, approve its ow
 | Normalization | Typed `NormalizedResult`, findings, assets, relations, audit records |
 | Workflows | `passive_recon`, `web_assessment`, `web_content` and `sbom_supply_chain` pipelines with approval pauses and SHA-256 SBOM artifact staging |
 | Reporting | Markdown, JSON and SARIF reports from persisted data only; finding correlation and prioritization helpers |
+| MCP surface | **41** MCP tools, **7** static resources, **1** resource template, **4** prompts |
 | Integrations | **186** catalogue entries / **240** operations (**123** executable with 177 operations across CLI/API/library/MCP, **63** manual handoffs; verification: 6 `tested`, 75 `fixture_tested`, 42 `template`, 63 `manual`) across recon, web & API testing, code/SBOM/supply-chain/IaC, Active Directory, cloud, network/PCAP/IDS, mobile/RE, vulnerability intel and reporting |
 | Burp & Caido | Local Burp Suite MCP (`burp_suite`) and strictly read-only Caido MCP (`caido_mcp`) integrations with scope post-filtering, explicit allowlists and secret redaction |
 
@@ -95,7 +96,7 @@ wirefox doctor
 wirefox tools install-plan --profile all
 ```
 
-WireFox discovers existing user-managed binaries first (`WIREFOX_BINARY_<KEY>`, `WIREFOX_TOOL_PATHS`, `PATH`, and platform directories such as `/usr/sbin`, `~/go/bin`, `~/.local/bin`, and `/usr/share/ghidra/support`), marks compatible tools `READY` without reinstalling or modifying them, and only generates OS-specific installation instructions for genuinely missing tools (explicit operator approval is always required). API keys and MCP endpoints (`burp_suite`, `caido_mcp`) are validated without exposing secrets.
+WireFox discovers existing user-managed binaries first (`WIREFOX_BINARY_<KEY>`, `WIREFOX_TOOL_PATHS`, `PATH`, and common/user directories such as `/usr/local/bin`, `/usr/sbin`, `~/go/bin`, `~/.local/bin`, `~/.cargo/bin`, and `/usr/share/ghidra/support`), marks compatible tools `READY` without reinstalling or modifying them, and only generates OS-specific installation instructions for genuinely missing tools (explicit operator approval is always required). Unknown Linux distributions fall back cleanly to generic `linux` without depending on a specific package manager. API keys and MCP endpoints (`burp_suite`, `caido_mcp`) are validated without exposing secrets. See [docs/installation.md](docs/installation.md) for the distinction between generally supported platforms and platforms live-verified in this build environment.
 
 ## Quickstart
 
@@ -235,7 +236,7 @@ ruff check .
 mypy src
 ```
 
-The offline test suite (118 tests) mocks subprocesses and HTTP services; it does not require external security tools, credentials or network access. Regenerate the complete tool, resource, prompt, workflow and integration inventory with:
+The offline test suite (128 tests) mocks subprocesses and HTTP services; it does not require external security tools, credentials or network access. Regenerate the complete tool, resource, prompt, workflow and integration inventory with:
 
 ```bash
 python scripts/generate_tool_names.py

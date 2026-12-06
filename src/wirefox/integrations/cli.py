@@ -187,7 +187,9 @@ class CLIAdapter(BaseAdapter):
         if not names:
             return []
 
-        os_family: Any = "windows" if os.name == "nt" else "linux"
+        os_family: Any = (
+            "windows" if os.name == "nt" else ("macos" if sys.platform == "darwin" else "linux")
+        )
         search_dirs = platform_search_directories(os_family=os_family)
         found: list[BinaryDiscovery] = []
         seen: set[str] = set()
