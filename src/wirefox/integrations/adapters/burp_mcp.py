@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from wirefox.core.context import ExecutionContext
+from wirefox.core.environment import platform_search_directories
 from wirefox.core.errors import (
     ConfigurationError,
     ExecutionError,
@@ -36,6 +37,7 @@ from wirefox.core.errors import (
 from wirefox.core.permissions import INTRUSIVE_VALIDATION, TRAFFIC_ANALYSIS
 from wirefox.core.sanitization import redact_text, redact_value
 from wirefox.core.validation import is_domain_within_scope
+from wirefox.integrations.adapters._util import reject_unc_path
 from wirefox.integrations.base import (
     AdapterOutput,
     Artifact,
@@ -43,6 +45,7 @@ from wirefox.integrations.base import (
     OperationSpec,
     ToolSpec,
 )
+from wirefox.integrations.cli import _is_windows_store_zero_alias, _which_in_paths
 from wirefox.mcp_clients.client import (
     McpClientManager,
     McpConnection,
@@ -602,12 +605,25 @@ class BurpSuiteAdapter(BaseAdapter):
     # ----------------------------------------------------------------- helpers
 
     def _command_exists(self, command: str) -> bool:
+        custom_getter = getattr(self.settings, "custom_binary_path", None)
+        custom = custom_getter(self.spec.key) if callable(custom_getter) else None
+        if custom:
+            try:
+                clean = reject_unc_path(custom)
+            except InputValidationError:
+                return False
+            candidate = Path(clean).expanduser()
+            return candidate.is_file() and not _is_windows_store_zero_alias(candidate)
         path = Path(command).expanduser()
         if path.is_absolute() or path.parent != Path("."):
             return path.exists()
         if shutil.which(command) is not None:
             return True
-        return self._java_home_command(command) is not None
+        if self._java_home_command(command) is not None:
+            return True
+        os_family: Any = "windows" if os.name == "nt" else "linux"
+        plat_hit = _which_in_paths(command, platform_search_directories(os_family=os_family))
+        return bool(plat_hit and Path(plat_hit).is_file())
 
     @staticmethod
     def _java_home_command(command: str) -> Path | None:
@@ -622,6 +638,10 @@ class BurpSuiteAdapter(BaseAdapter):
         return candidate if candidate.exists() else None
 
     def _resolve_command(self, command: str) -> str:
+        custom_getter = getattr(self.settings, "custom_binary_path", None)
+        custom = custom_getter(self.spec.key) if callable(custom_getter) else None
+        if custom:
+            return str(Path(reject_unc_path(custom)).expanduser())
         path = Path(command).expanduser()
         if path.is_absolute() or path.parent != Path("."):
             return command
@@ -629,7 +649,11 @@ class BurpSuiteAdapter(BaseAdapter):
         if found:
             return found
         java = self._java_home_command(command)
-        return str(java) if java else command
+        if java:
+            return str(java)
+        os_family: Any = "windows" if os.name == "nt" else "linux"
+        plat_hit = _which_in_paths(command, platform_search_directories(os_family=os_family))
+        return plat_hit or command
 
     def _stdio_args(self) -> tuple[str, ...]:
         raw = self.settings.burp_suite_stdio_args.strip()
@@ -1511,6 +1535,9 @@ class BurpSuiteAdapter(BaseAdapter):
         if not self.enabled:
             return {
                 "ok": False,
+                "enabled": False,
+                "configured": False,
+                "reachable": False if deep else None,
                 "checked": deep,
                 "reason": "Burp Suite MCP integration is disabled",
                 "checks": checks,
@@ -1518,6 +1545,9 @@ class BurpSuiteAdapter(BaseAdapter):
         if errors:
             return {
                 "ok": False,
+                "enabled": True,
+                "configured": False,
+                "reachable": False if deep else None,
                 "checked": deep,
                 "reason": "; ".join(errors),
                 "checks": checks,
@@ -1525,6 +1555,9 @@ class BurpSuiteAdapter(BaseAdapter):
         if not deep:
             return {
                 "ok": True,
+                "enabled": True,
+                "configured": True,
+                "reachable": None,
                 "checked": False,
                 "reason": "configuration valid; connection not checked (use deep health)",
                 "checks": checks,
@@ -1539,6 +1572,9 @@ class BurpSuiteAdapter(BaseAdapter):
             }
             return {
                 "ok": False,
+                "enabled": True,
+                "configured": True,
+                "reachable": False,
                 "checked": True,
                 "reason": redact_text(
                     f"connection failed: {type(exc).__name__}: {exc}", limit=2000
@@ -1557,6 +1593,9 @@ class BurpSuiteAdapter(BaseAdapter):
             }
             return {
                 "ok": False,
+                "enabled": True,
+                "configured": True,
+                "reachable": False,
                 "checked": True,
                 "reason": (
                     f"tool discovery failed: {type(exc).__name__}: "
@@ -1627,6 +1666,9 @@ class BurpSuiteAdapter(BaseAdapter):
             reason += f"; invalid schemas: {', '.join(invalid_schemas)}"
         return {
             "ok": ok,
+            "enabled": True,
+            "configured": True,
+            "reachable": True,
             "checked": True,
             "reason": reason,
             "server": server.public() if server else None,

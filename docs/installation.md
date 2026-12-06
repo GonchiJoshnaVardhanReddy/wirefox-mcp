@@ -23,36 +23,60 @@ Optional PostgreSQL support:
 pip install -e ".[postgres]"
 ```
 
-Initialize persistence and check runtime readiness:
+Initialize persistence, detect your host environment, and audit existing integrations:
 
 ```bash
 cp .env.example .env
 wirefox db init
+wirefox tools discover
 wirefox doctor
-wirefox tools list --deep
+wirefox tools install-plan --profile all
 ```
 
-## 2. Opt-In External Tool Installers
+WireFox automatically detects whether it is running on **Kali Linux**, **Arch Linux**, **Debian**, **Ubuntu**, **Windows**, **macOS**, or inside **Docker**:
 
-WireFox never downloads or executes package managers automatically. Curated, profile-based opt-in helper scripts live under [`scripts/install/`](../scripts/install/README.md):
+- **Existing binaries are preserved (`READY`)**: Before recommending any installation, WireFox resolves custom overrides, `PATH`, and platform-specific directories (`~/go/bin`, `~/.local/bin`, `/usr/sbin`, `/usr/share/ghidra/support`, etc.), checks the binary version, validates runtime dependencies, executes a non-destructive health probe, and checks adapter compatibility. Compatible installations report `READY` and are never reinstalled, upgraded, replaced, or overwritten.
+- **Missing tools (`NOT_INSTALLED`)**: Only genuinely missing integrations report `NOT_INSTALLED` with OS-tailored manual installation commands.
+- **No automatic installs**: WireFox never automatically installs, upgrades, replaces, or removes external security tools. Explicit operator approval is always required.
+- **API & MCP checks**: API adapters validate credentials/configuration without exposing secrets; MCP integrations (`burp_suite`, `caido_mcp`) report configured, enabled, and reachability state honestly.
+
+## 2. Opt-In External Tool Installers (Missing Tools Only)
+
+WireFox never downloads or executes package managers automatically. Curated, profile-based opt-in helper scripts live under [`scripts/install/`](../scripts/install/README.md). Each script checks for existing binaries first, skips ready tools without upgrading (`--no-upgrade` / `--needed`), verifies package existence (e.g. `apt-cache show` on Kali rather than assuming a package exists), and requires explicit operator approval (`--yes` / `-Yes` or confirmation prompt):
 
 | Platform | Script | Package / Runtime Managers |
 | --- | --- | --- |
-| Arch Linux | [`scripts/install/arch.sh`](../scripts/install/arch.sh) | `pacman`, `pipx`, `go install` |
-| Debian / Ubuntu | [`scripts/install/debian-ubuntu.sh`](../scripts/install/debian-ubuntu.sh) | `apt-get`, `pipx`, `go install` |
+| Kali Linux | [`scripts/install/kali.sh`](../scripts/install/kali.sh) | `apt-get --no-upgrade`, `pipx`, `go install` |
+| Debian / Ubuntu | [`scripts/install/debian-ubuntu.sh`](../scripts/install/debian-ubuntu.sh) | `apt-get --no-upgrade` (delegates to `kali.sh` on Kali), `pipx`, `go install` |
+| Arch Linux | [`scripts/install/arch.sh`](../scripts/install/arch.sh) | `pacman -S --needed`, `pipx`, `go install` |
 | Windows | [`scripts/install/windows.ps1`](../scripts/install/windows.ps1) | `winget`, `pipx`, `go install` |
 
-Always preview changes before running them:
+Always preview missing tools before approving installation:
 
 ```bash
-# POSIX
-bash scripts/install/debian-ubuntu.sh --profile recon --dry-run
+# Kali Linux / Debian / Ubuntu
+bash scripts/install/kali.sh --profile recon --dry-run
+# Approve explicitly when ready:
+# bash scripts/install/kali.sh --profile recon --yes
 
 # Windows PowerShell
 .\scripts\install\windows.ps1 -Profile recon -DryRun
 ```
 
-Profiles: `minimal`, `recon`, `web`, `code`, `cloud`, `net` (POSIX), and `all`.
+Profiles: `minimal`, `recon`, `web`, `code`, `cloud`, `net`, and `all`.
+
+### Kali Linux Specifics & Custom Binary Paths
+
+- **`httpx` vs `httpx-toolkit`**: Kali packages ProjectDiscovery's `httpx` as `httpx-toolkit` so it does not conflict with Python's `python3-httpx` (`/usr/bin/httpx`). WireFox automatically detects and avoids Python's `httpx` wrapper and uses `httpx-toolkit` when present.
+- **`testssl` & `ghidra`**: Kali installs `testssl.sh` as `/usr/bin/testssl` and Ghidra's headless runner under `/usr/share/ghidra/support/analyzeHeadless`; both are discovered automatically without duplicating binaries.
+- **Manually configured / non-standard paths**: Point WireFox at any existing user-managed binary without modifying system config or `PATH`:
+
+```bash
+export WIREFOX_BINARY_HTTPX=/opt/tools/httpx
+export WIREFOX_BINARY_GHIDRA=/opt/ghidra/support/analyzeHeadless
+# Or set multiple overrides at once (JSON object or comma-separated key=path):
+export WIREFOX_TOOL_PATHS='{"nuclei":"/usr/local/bin/nuclei","subfinder":"/home/kali/go/bin/subfinder"}'
+```
 
 ## 3. External Runtimes & Platform Notes
 

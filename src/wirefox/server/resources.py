@@ -108,11 +108,42 @@ def register_resources(mcp: MCPServer) -> None:
                     "operations": spec.capabilities,
                     "status": report.status.value if report else "UNKNOWN",
                     "reason": report.reason if report else "",
+                    "binary_path": report.binary_path if report else None,
+                    "resolved_path": report.resolved_path if report else None,
+                    "version": report.version if report else None,
+                    "dependencies_ok": report.dependencies_ok if report else None,
+                    "compatible": report.compatible if report else None,
+                    "install_instructions": report.install_instructions if report else None,
+                    "custom_path_env": report.custom_path_env if report else None,
                     "docs_url": spec.docs_url,
                     "license": spec.license,
                 }
             )
-        return _json({"count": len(items), "items": items})
+        return _json(
+            {
+                "environment": app.registry.environment_info.environment,
+                "count": len(items),
+                "items": items,
+            }
+        )
+
+    @mcp.resource(
+        "wirefox://environment",
+        name="wirefox-environment",
+        title="WireFox host environment",
+        description="Detected OS/distro, container flags, package managers and binary search paths.",
+        mime_type="application/json",
+    )
+    async def environment_resource() -> str:
+        app: AppContext = current_context()
+        return _json(
+            {
+                "environment": app.registry.environment_info.model_dump(mode="json"),
+                "auto_install_enabled": False,
+                "requires_explicit_approval": True,
+                "custom_binary_overrides_supported": ["WIREFOX_BINARY_<TOOL_KEY>", "WIREFOX_TOOL_PATHS", "WIREFOX_GHIDRA_HEADLESS_PATH"],
+            }
+        )
 
     @mcp.resource(
         "wirefox://engagements",

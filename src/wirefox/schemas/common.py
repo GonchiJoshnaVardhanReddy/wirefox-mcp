@@ -170,12 +170,27 @@ class ToolStatusReport(BaseModel):
     execution: str
     status: ToolState
     reason: str = ""
+    installed: bool | None = None
     binary_path: str | None = None
+    resolved_path: str | None = None
+    discovery_source: str | None = None
     version: str | None = None
+    dependencies_ok: bool | None = None
+    missing_dependencies: list[str] = Field(default_factory=list)
+    health_ok: bool | None = None
+    compatible: bool | None = None
+    compatibility_notes: str | None = None
+    configured: bool | None = None
+    enabled: bool | None = None
+    reachable: bool | None = None
     missing_credentials: list[str] = Field(default_factory=list)
     capabilities: list[str] = Field(default_factory=list)
     safety: SafetyClass
     install_hint: str | None = None
+    install_instructions: str | None = None
+    environment: str | None = None
+    os_supported: bool = True
+    custom_path_env: str | None = None
     docs_url: str | None = None
     license: str | None = None
     verification: VerificationLevel = "template"

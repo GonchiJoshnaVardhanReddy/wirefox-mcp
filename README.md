@@ -86,15 +86,16 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-Initialize storage and inspect readiness:
+Initialize storage, detect your OS/distro (Kali Linux, Arch, Debian, Ubuntu, Windows, Docker), and inspect existing integrations:
 
 ```bash
 wirefox db init
+wirefox tools discover
 wirefox doctor
-wirefox tools list
+wirefox tools install-plan --profile all
 ```
 
-No security binaries are bundled. Tools report `NOT_INSTALLED` until you install them; API adapters report `API_KEY_REQUIRED` until credentials are configured.
+WireFox discovers existing user-managed binaries first (`WIREFOX_BINARY_<KEY>`, `WIREFOX_TOOL_PATHS`, `PATH`, and platform directories such as `/usr/sbin`, `~/go/bin`, `~/.local/bin`, and `/usr/share/ghidra/support`), marks compatible tools `READY` without reinstalling or modifying them, and only generates OS-specific installation instructions for genuinely missing tools (explicit operator approval is always required). API keys and MCP endpoints (`burp_suite`, `caido_mcp`) are validated without exposing secrets.
 
 ## Quickstart
 
@@ -155,6 +156,8 @@ All settings use the `WIREFOX_` prefix and can be provided via environment varia
 | `WIREFOX_MAX_CONCURRENCY` | `4` | Global execution concurrency |
 | `WIREFOX_DEFAULT_TIMEOUT_SECONDS` | `300` | Default per-operation timeout |
 | `WIREFOX_DISABLED_TOOLS` | empty | Comma-separated integration keys to disable |
+| `WIREFOX_TOOL_PATHS` | empty | Custom user-managed binary path overrides (JSON map or `key=path`) |
+| `WIREFOX_BINARY_<TOOL_KEY>` | empty | Override one integration executable without changing system `PATH` |
 | `WIREFOX_BURP_SUITE_ENABLED` | `false` | Enable the local Burp Suite MCP integration |
 | `WIREFOX_BURP_SUITE_URL` | `http://127.0.0.1:9876` | Burp MCP SSE endpoint or full Streamable HTTP URL |
 | `WIREFOX_CAIDO_MCP_ENABLED` | `false` | Enable the strictly read-only Caido MCP integration |
@@ -173,14 +176,14 @@ Requests must send `Authorization: Bearer <token>`. The server refuses to start 
 
 ## Tool surface
 
-WireFox exposes **40** MCP tools, **6** static resources, **1** resource template, **4** prompts and **4** built-in workflows (see [docs/tool-names.md](docs/tool-names.md) for the complete generated inventory):
+WireFox exposes **41** MCP tools, **7** static resources, **1** resource template, **4** prompts and **4** built-in workflows (see [docs/tool-names.md](docs/tool-names.md) for the complete generated inventory):
 
 Governance and catalog:
 
 - `server_info`, `health_check`, `governance_status`, `credentials_status`
 - `engagement_create` (gated), `engagement_list`, `engagement_get`, `engagement_close` (gated)
 - `scope_check`
-- `integrations_list`, `integration_status`, `integration_describe`
+- `integrations_list`, `integration_status`, `integration_readiness`, `integration_describe`
 - `approval_request`, `approval_status`, `approvals_list`, `exploit_validation_plan`
 
 Execution and results:
@@ -194,7 +197,7 @@ Execution and results:
 - `workflow_definitions`, `workflow_start`, `workflow_status`, `workflow_list`, `workflow_resume`, `workflow_cancel`
 - `emergency_stop`, `audit_list`
 
-Resources (6 static): `wirefox://governance`, `wirefox://integrations`, `wirefox://engagements`, `wirefox://docs/operating-rules`, `wirefox://docs/quickstart`, `wirefox://standards`.
+Resources (7 static): `wirefox://governance`, `wirefox://environment`, `wirefox://integrations`, `wirefox://engagements`, `wirefox://docs/operating-rules`, `wirefox://docs/quickstart`, `wirefox://standards`.
 
 Resource template (1): `wirefox://engagement/{engagement_id}/summary`.
 

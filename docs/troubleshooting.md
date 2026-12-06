@@ -147,9 +147,13 @@ Usually a self-hosted URL or credential pair is missing or invalid:
 - Caido MCP is disabled (`DISABLED`) until `WIREFOX_CAIDO_MCP_ENABLED=true` (see [Caido MCP](caido-mcp.md)).
 - Self-hosted URLs must use HTTPS unless they are localhost. This prevents accidentally sending tokens over plaintext.
 
-### `TOOL_NOT_READY`
+### `TOOL_NOT_READY` / Kali Linux `httpx` collision / binary outside `PATH`
 
-The adapter's readiness check failed. The result includes the status and reason. Fix installation, credentials or configuration; retrying will not help.
+The adapter's readiness check failed. Run `wirefox tools discover` or `wirefox tools status <key> --deep` to inspect the resolved path, dependency check, compatibility output, and OS-specific install instructions.
+
+- **Binary already installed outside `PATH`**: Set `WIREFOX_BINARY_<TOOL_KEY>=/path/to/binary` or `WIREFOX_TOOL_PATHS='{"key":"/path/to/binary"}'`. WireFox uses your existing binary directly instead of reinstalling a duplicate copy.
+- **Kali `httpx` vs `httpx-toolkit`**: Kali's `/usr/bin/httpx` may belong to Python's `python3-httpx` package while ProjectDiscovery's scanner is `/usr/bin/httpx-toolkit`. WireFox rejects Python `httpx` automatically and uses `httpx-toolkit` (or set `WIREFOX_BINARY_HTTPX`).
+- **Missing companion dependency (`MISSING_DEPENDENCY`)**: E.g., Ghidra requires JDK 17+, MicroBurst requires the `MicroBurst` PowerShell module, and CodeQL requires language extractor packs. Install the companion dependency without reinstalling the main binary.
 
 ### `MANUAL_HANDOFF`
 

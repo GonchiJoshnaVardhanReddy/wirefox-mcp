@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from defusedxml import ElementTree as ET
@@ -461,7 +462,10 @@ class HttpxAdapter(CLIAdapter):
         execution="cli",
         safety=SafetyClass.ACTIVE,
         binary="httpx",
+        binary_aliases=("httpx-toolkit",),
         version_args=("-version",),
+        compatibility_markers=("current version", "projectdiscovery"),
+        incompatible_markers=("no such option", "usage: httpx [options]"),
         install_hint="go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest",
         docs_url="https://github.com/projectdiscovery/httpx",
         license="MIT",
@@ -477,6 +481,30 @@ class HttpxAdapter(CLIAdapter):
             )
         },
     )
+
+    @staticmethod
+    def _is_python_httpx_script(path: str) -> bool:
+        """Detect Python's httpx CLI wrapper on Debian/Kali so ProjectDiscovery httpx-toolkit wins."""
+        candidate = Path(path)
+        try:
+            if not candidate.is_file():
+                return False
+            with candidate.open("rb") as handle:
+                head = handle.read(512).lower()
+        except OSError:
+            return False
+        if not head.startswith(b"#!") or b"python" not in head:
+            return False
+        return b"httpx-toolkit" not in head and (b"httpx" in head or b"rich_click" in head)
+
+    def discover_candidates(self) -> list[Any]:
+        candidates = super().discover_candidates()
+        filtered = [
+            c
+            for c in candidates
+            if not (c.binary_path and self._is_python_httpx_script(c.binary_path))
+        ]
+        return filtered if filtered else candidates
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
         params = ctx.params

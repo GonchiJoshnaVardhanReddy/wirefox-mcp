@@ -13,7 +13,7 @@ python scripts/generate_tool_names.py
 
 | Category | Count |
 | --- | ---: |
-| MCP tools exposed to the client | **40** |
+| MCP tools exposed to the client | **41** |
 | Integration entries | **186** |
 | — Executable integrations | 123 |
 | — Manual handoff integrations | 63 |
@@ -33,14 +33,14 @@ python scripts/generate_tool_names.py
 | Safety: `active` | 25 |
 | Safety: `sensitive` | 58 |
 | Safety: `intrusive` | 42 |
-| MCP resources | 6 |
+| MCP resources | 7 |
 | MCP resource templates | 1 |
 | MCP prompts | 4 |
 | Built-in workflows | 4 |
 
 ## MCP tools
 
-These are the **40** tools the MCP client can call. Approval decisions are not tools.
+These are the **41** tools the MCP client can call. Approval decisions are not tools.
 
 | # | Tool | Purpose |
 | ---: | --- | --- |
@@ -49,41 +49,42 @@ These are the **40** tools the MCP client can call. Approval decisions are not t
 | 3 | `governance_status` | Show the active governance controls without changing them. |
 | 4 | `credentials_status` | Report which credential names are configured. Values are never returned. |
 | 5 | `integrations_list` | List the integration catalogue with truthful readiness statuses. Filters: module (e.g. osint, dns, network, web, intel, code, cloud, dast), execution (cli, api, library, mcp, manual), safety (passive, active, intrusive, sensitive), status (READY, NOT_INSTALLED, API_KEY_REQUIRED, ...). |
-| 6 | `integration_status` | Return readiness for one integration, including the exact reason. |
-| 7 | `integration_describe` | Describe an integration's operations, safety classes and approval requirements. |
-| 8 | `run_integration` | Execute one integration operation inside authorized engagement scope. The pipeline validates scope, enforces approval for intrusive/sensitive operations, applies timeouts and rate limits, stores hash-verified evidence, normalizes results and writes an audit record. Manual-only integrations return an honest handoff failure instead of running. |
-| 9 | `approval_request` | Create a pending approval for an intrusive or sensitive operation. This never approves anything. A human must run the returned CLI command. The approval is bound to the exact target and parameter set. |
-| 10 | `approval_status` | Read one approval record. Approval decisions remain CLI-only. |
-| 11 | `approvals_list` | List approval requests, optionally for one engagement. |
-| 12 | `exploit_validation_plan` | Build a reviewable validation plan and, when executable, request approval. Manual-only tools produce a handoff plan with no approval because WireFox will never execute them. Executable tools produce a pending approval that only a human can grant. |
-| 13 | `engagement_create` | Create an authorized engagement. Disabled by default for agents. Set WIREFOX_ALLOW_AGENT_SCOPE_CREATION=true only when the operator wants the model to create scopes. The CLI is the recommended path. |
-| 14 | `engagement_list` | List authorized engagements. |
-| 15 | `engagement_get` | Read one engagement plus record counts. |
-| 16 | `engagement_close` | Close an engagement so no further operations are authorized. Disabled for agents unless WIREFOX_ALLOW_AGENT_SCOPE_CREATION is enabled, and always requires confirm=true. |
-| 17 | `scope_check` | Evaluate whether a target and method are authorized, without executing. |
-| 18 | `findings_list` | List normalized findings, optionally filtered by severity. |
-| 19 | `finding_get` | Read one finding and verify any referenced evidence. |
-| 20 | `scans_list` | List scan records for an engagement. |
-| 21 | `scan_get` | Read one scan record. |
-| 22 | `scan_cancel` | Cancel a running scan or workflow-owned process. |
-| 23 | `assets_list` | List normalized assets for an engagement. |
-| 24 | `asset_get` | Read one asset by its normalized key. |
-| 25 | `relations_list` | List asset relationships discovered by scans. |
-| 26 | `attack_paths` | Return graph-derived relationship paths from the Neo4j mirror. When Neo4j is not configured this reports that SQL is authoritative and returns an empty path list rather than inventing graph results. |
-| 27 | `graph_topology` | Return the graph topology projection for an engagement. |
-| 28 | `evidence_list` | List hash-verified evidence references. |
-| 29 | `evidence_get` | Read evidence metadata and verify the stored hash. |
-| 30 | `evidence_verify` | Recompute the SHA-256 of stored evidence and compare it with the record. |
-| 31 | `report_generate` | Generate a Markdown or JSON report from persisted engagement data. |
-| 32 | `reports_list` | List reports generated for an engagement. |
-| 33 | `workflow_definitions` | List built-in workflow definitions and their steps. |
-| 34 | `workflow_start` | Start a built-in workflow. Intrusive steps pause for human approval. |
-| 35 | `workflow_status` | Read workflow progress, including pending approval IDs. |
-| 36 | `workflow_list` | List workflows for an engagement. |
-| 37 | `workflow_resume` | Resume a workflow waiting for an approval that a human already granted. |
-| 38 | `workflow_cancel` | Cancel a workflow and any running scan it owns. |
-| 39 | `emergency_stop` | Activate emergency stop and cancel every running scan. Clearing the stop is intentionally CLI-only: `wirefox emergency-stop --clear`. |
-| 40 | `audit_list` | Read append-only audit records with redacted parameters. |
+| 6 | `integration_status` | Return readiness for one integration, including resolved path, version, compatibility and OS install guidance. |
+| 7 | `integration_readiness` | Detect host OS/distro, discover existing binaries, validate API/MCP config, and plan missing installs without installing. |
+| 8 | `integration_describe` | Describe an integration's operations, safety classes and approval requirements. |
+| 9 | `run_integration` | Execute one integration operation inside authorized engagement scope. The pipeline validates scope, enforces approval for intrusive/sensitive operations, applies timeouts and rate limits, stores hash-verified evidence, normalizes results and writes an audit record. Manual-only integrations return an honest handoff failure instead of running. |
+| 10 | `approval_request` | Create a pending approval for an intrusive or sensitive operation. This never approves anything. A human must run the returned CLI command. The approval is bound to the exact target and parameter set. |
+| 11 | `approval_status` | Read one approval record. Approval decisions remain CLI-only. |
+| 12 | `approvals_list` | List approval requests, optionally for one engagement. |
+| 13 | `exploit_validation_plan` | Build a reviewable validation plan and, when executable, request approval. Manual-only tools produce a handoff plan with no approval because WireFox will never execute them. Executable tools produce a pending approval that only a human can grant. |
+| 14 | `engagement_create` | Create an authorized engagement. Disabled by default for agents. Set WIREFOX_ALLOW_AGENT_SCOPE_CREATION=true only when the operator wants the model to create scopes. The CLI is the recommended path. |
+| 15 | `engagement_list` | List authorized engagements. |
+| 16 | `engagement_get` | Read one engagement plus record counts. |
+| 17 | `engagement_close` | Close an engagement so no further operations are authorized. Disabled for agents unless WIREFOX_ALLOW_AGENT_SCOPE_CREATION is enabled, and always requires confirm=true. |
+| 18 | `scope_check` | Evaluate whether a target and method are authorized, without executing. |
+| 19 | `findings_list` | List normalized findings, optionally filtered by severity. |
+| 20 | `finding_get` | Read one finding and verify any referenced evidence. |
+| 21 | `scans_list` | List scan records for an engagement. |
+| 22 | `scan_get` | Read one scan record. |
+| 23 | `scan_cancel` | Cancel a running scan or workflow-owned process. |
+| 24 | `assets_list` | List normalized assets for an engagement. |
+| 25 | `asset_get` | Read one asset by its normalized key. |
+| 26 | `relations_list` | List asset relationships discovered by scans. |
+| 27 | `attack_paths` | Return graph-derived relationship paths from the Neo4j mirror. When Neo4j is not configured this reports that SQL is authoritative and returns an empty path list rather than inventing graph results. |
+| 28 | `graph_topology` | Return the graph topology projection for an engagement. |
+| 29 | `evidence_list` | List hash-verified evidence references. |
+| 30 | `evidence_get` | Read evidence metadata and verify the stored hash. |
+| 31 | `evidence_verify` | Recompute the SHA-256 of stored evidence and compare it with the record. |
+| 32 | `report_generate` | Generate a Markdown or JSON report from persisted engagement data. |
+| 33 | `reports_list` | List reports generated for an engagement. |
+| 34 | `workflow_definitions` | List built-in workflow definitions and their steps. |
+| 35 | `workflow_start` | Start a built-in workflow. Intrusive steps pause for human approval. |
+| 36 | `workflow_status` | Read workflow progress, including pending approval IDs. |
+| 37 | `workflow_list` | List workflows for an engagement. |
+| 38 | `workflow_resume` | Resume a workflow waiting for an approval that a human already granted. |
+| 39 | `workflow_cancel` | Cancel a workflow and any running scan it owns. |
+| 40 | `emergency_stop` | Activate emergency stop and cancel every running scan. Clearing the stop is intentionally CLI-only: `wirefox emergency-stop --clear`. |
+| 41 | `audit_list` | Read append-only audit records with redacted parameters. |
 
 ## MCP resources and templates
 
@@ -91,11 +92,12 @@ These are the **40** tools the MCP client can call. Approval decisions are not t
 | --- | --- | --- | --- |
 | 1 | `wirefox://governance` (static) | `wirefox-governance` | Current scope, approval and emergency-stop posture. |
 | 2 | `wirefox://integrations` (static) | `wirefox-integrations` | Declared capabilities, safety class, verification level and readiness. |
-| 3 | `wirefox://engagements` (static) | `wirefox-engagements` | Engagement scope summary. Secrets and credentials are never included. |
-| 4 | `wirefox://docs/operating-rules` (static) | `wirefox-operating-rules` | Non-negotiable governance and safety rules. |
-| 5 | `wirefox://docs/quickstart` (static) | `wirefox-quickstart` | Operator workflow from engagement creation to approved execution. |
-| 6 | `wirefox://standards` (static) | `wirefox-standards` | OWASP WSTG, ASVS, API Top 10, CRS, CVSS and OpenAPI reference catalogs. |
-| 7 | `wirefox://engagement/{engagement_id}/summary` (template) | `wirefox-engagement-summary` | Counts and latest findings for one engagement. |
+| 3 | `wirefox://environment` (static) | `wirefox-environment` | Detected OS/distro, container flags, package managers and binary search paths. |
+| 4 | `wirefox://engagements` (static) | `wirefox-engagements` | Engagement scope summary. Secrets and credentials are never included. |
+| 5 | `wirefox://docs/operating-rules` (static) | `wirefox-operating-rules` | Non-negotiable governance and safety rules. |
+| 6 | `wirefox://docs/quickstart` (static) | `wirefox-quickstart` | Operator workflow from engagement creation to approved execution. |
+| 7 | `wirefox://standards` (static) | `wirefox-standards` | OWASP WSTG, ASVS, API Top 10, CRS, CVSS and OpenAPI reference catalogs. |
+| 8 | `wirefox://engagement/{engagement_id}/summary` (template) | `wirefox-engagement-summary` | Counts and latest findings for one engagement. |
 
 ## MCP prompts
 

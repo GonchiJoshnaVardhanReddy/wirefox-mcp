@@ -104,12 +104,16 @@ def serve(
 
 @app.command()
 @_guard
-def doctor() -> None:
-    """Check storage, graph and integration readiness without running scans."""
+def doctor(
+    deep: bool = typer.Option(True, "--deep/--no-deep", help="Run non-destructive version/compatibility probes."),
+    refresh: bool = typer.Option(False, "--refresh", help="Bypass cached readiness status."),
+) -> None:
+    """Check storage, graph, host environment and integration readiness without installing or scanning."""
 
     async def run() -> dict[str, Any]:
         async with _context() as ctx:
             checks: dict[str, Any] = {}
+            checks["environment"] = ctx.registry.environment_info.model_dump(mode="json")
             try:
                 await ctx.store.get_setting("emergency_stop")
                 checks["database"] = {"ok": True}
@@ -118,21 +122,67 @@ def doctor() -> None:
             graph_ok, graph_message = await ctx.graph.health()
             checks["graph"] = {"enabled": ctx.graph.enabled, "ok": graph_ok, "message": graph_message}
             checks["emergency_stop"] = await ctx.scope.emergency_stop_active()
-            statuses = await ctx.registry.list_statuses()
+            statuses = await ctx.registry.list_statuses(deep=deep, refresh=refresh)
             counts: dict[str, int] = {}
             for item in statuses:
                 counts[item.status.value] = counts.get(item.status.value, 0) + 1
-            checks["integrations"] = {"total": len(statuses), "counts": counts}
+            checks["integrations"] = {"total": len(statuses), "deep_checked": deep, "counts": counts}
+            checks["ready_binaries"] = [
+                {
+                    "key": item.key,
+                    "binary_path": item.binary_path,
+                    "resolved_path": item.resolved_path,
+                    "discovery_source": item.discovery_source,
+                    "version": item.version,
+                }
+                for item in statuses
+                if item.execution == "cli" and item.status.value == "READY"
+            ]
+            checks["mcp_integrations"] = [
+                {
+                    "key": item.key,
+                    "status": item.status.value,
+                    "enabled": item.enabled,
+                    "configured": item.configured,
+                    "reachable": item.reachable,
+                    "version": item.version,
+                    "reason": item.reason,
+                }
+                for item in statuses
+                if item.execution == "mcp"
+            ]
             burp = next((item for item in statuses if item.key == "burp_suite"), None)
             if burp is not None:
                 checks["burp_suite"] = {
                     "enabled": ctx.settings.burp_suite_enabled,
+                    "configured": burp.configured,
+                    "reachable": burp.reachable,
                     "status": burp.status.value,
                     "reason": burp.reason,
                     "transport": ctx.settings.burp_suite_transport,
                 }
             checks["not_ready"] = [
-                {"key": item.key, "status": item.status.value, "reason": item.reason}
+                {
+                    "key": item.key,
+                    "execution": item.execution,
+                    "status": item.status.value,
+                    "reason": item.reason,
+                    **(
+                        {"install_instructions": item.install_instructions}
+                        if item.install_instructions
+                        else {}
+                    ),
+                    **(
+                        {"missing_credentials": item.missing_credentials}
+                        if item.missing_credentials
+                        else {}
+                    ),
+                    **(
+                        {"missing_dependencies": item.missing_dependencies}
+                        if item.missing_dependencies
+                        else {}
+                    ),
+                }
                 for item in statuses
                 if item.status.value != "READY"
             ]
@@ -402,8 +452,9 @@ def approvals_reject(
 @_guard
 def tools_list(
     module: str | None = typer.Option(None, "--module"),
+    execution: str | None = typer.Option(None, "--execution"),
     status: str | None = typer.Option(None, "--status"),
-    deep: bool = typer.Option(False, "--deep"),
+    deep: bool = typer.Option(True, "--deep/--no-deep"),
     refresh: bool = typer.Option(False, "--refresh"),
 ) -> None:
     """List integrations with readiness."""
@@ -421,12 +472,30 @@ def tools_list(
                     "verification": item.verification,
                     "status": item.status.value,
                     "reason": item.reason,
+                    "binary_path": item.binary_path,
+                    "resolved_path": item.resolved_path,
+                    "discovery_source": item.discovery_source,
                     "version": item.version,
+                    "dependencies_ok": item.dependencies_ok,
+                    "missing_dependencies": item.missing_dependencies,
+                    "compatible": item.compatible,
+                    "configured": item.configured,
+                    "enabled": item.enabled,
+                    "reachable": item.reachable,
+                    "os_supported": item.os_supported,
+                    "install_instructions": item.install_instructions,
+                    "custom_path_env": item.custom_path_env,
                 }
                 for item in reports
-                if (not module or item.module == module) and (not status or item.status.value == status)
+                if (not module or item.module == module)
+                and (not execution or item.execution == execution)
+                and (not status or item.status.value == status)
             ]
-            return {"count": len(items), "items": items}
+            return {
+                "environment": ctx.registry.environment_info.environment,
+                "count": len(items),
+                "items": items,
+            }
 
     _print(asyncio.run(run()))
 
@@ -435,10 +504,10 @@ def tools_list(
 @_guard
 def tools_status(
     key: str = typer.Argument(...),
-    deep: bool = typer.Option(False, "--deep"),
+    deep: bool = typer.Option(True, "--deep/--no-deep"),
     refresh: bool = typer.Option(False, "--refresh"),
 ) -> None:
-    """Show one integration's readiness and install hint."""
+    """Show one integration's readiness and OS-specific install guidance if missing."""
 
     async def run() -> dict[str, Any]:
         async with _context() as ctx:
@@ -446,6 +515,38 @@ def tools_status(
                 raise WireFoxError(f"unknown integration: {key}")
             report = await ctx.registry.status(key, deep=deep, refresh=refresh)
             return report.model_dump(mode="json")
+
+    _print(asyncio.run(run()))
+
+
+@tools_app.command("discover")
+@_guard
+def tools_discover(
+    profile: str | None = typer.Option(None, "--profile", help="Optional tool profile: minimal, recon, web, code, cloud, net, all."),
+    deep: bool = typer.Option(True, "--deep/--no-deep"),
+    refresh: bool = typer.Option(False, "--refresh"),
+) -> None:
+    """Detect host environment and audit installed binaries, API keys and MCP readiness."""
+
+    async def run() -> dict[str, Any]:
+        async with _context() as ctx:
+            return await ctx.registry.readiness_summary(profile=profile, deep=deep, refresh=refresh)
+
+    _print(asyncio.run(run()))
+
+
+@tools_app.command("install-plan")
+@_guard
+def tools_install_plan(
+    profile: str = typer.Option("all", "--profile", help="Tool profile: minimal, recon, web, code, cloud, net, all."),
+    deep: bool = typer.Option(True, "--deep/--no-deep"),
+    refresh: bool = typer.Option(False, "--refresh"),
+) -> None:
+    """Generate a non-mutating install plan for genuinely missing tools only (never auto-installs)."""
+
+    async def run() -> dict[str, Any]:
+        async with _context() as ctx:
+            return await ctx.registry.install_plan(profile=profile, deep=deep, refresh=refresh)
 
     _print(asyncio.run(run()))
 
@@ -472,8 +573,17 @@ def tools_describe(
                 "execution": spec.execution,
                 "safety": spec.safety.value,
                 "verification": spec.verification,
+                "environment": ctx.registry.environment_info.environment,
+                "os_support": list(spec.os_support),
+                "required_runtime": spec.required_runtime,
+                "custom_path_env": (
+                    f"WIREFOX_BINARY_{spec.key.upper()}"
+                    if spec.execution in {"cli", "mcp"}
+                    else None
+                ),
                 "target_kinds": list(spec.target_kinds),
                 "install_hint": spec.install_hint,
+                "install_instructions": ctx.registry.install_instructions_for(key),
                 "docs_url": spec.docs_url,
                 "license": spec.license,
                 "operations": {

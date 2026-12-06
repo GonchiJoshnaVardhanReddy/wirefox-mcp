@@ -180,6 +180,7 @@ def register_tools(mcp: MCPServer) -> None:
             "name": app.settings.app_name,
             "version": app.settings.app_version,
             "transport": app.settings.transport,
+            "environment": app.registry.environment_info.model_dump(mode="json"),
             "uptime_seconds": round(time.monotonic() - app.started_monotonic, 1),
             "storage": {
                 "backend": "sqlite" if app.settings.database_url.startswith("sqlite") else "postgresql",
@@ -246,15 +247,38 @@ def register_tools(mcp: MCPServer) -> None:
         counts: dict[str, int] = {}
         for report in statuses:
             counts[report.status.value] = counts.get(report.status.value, 0) + 1
+        checks["environment"] = app.registry.environment_info.model_dump(mode="json")
         checks["integrations"] = {
             "total": len(statuses),
             "counts": counts,
             "not_ready": [
-                {"key": item.key, "status": item.status.value, "reason": item.reason}
+                {
+                    "key": item.key,
+                    "status": item.status.value,
+                    "reason": item.reason,
+                    **(
+                        {"install_instructions": item.install_instructions}
+                        if item.install_instructions
+                        else {}
+                    ),
+                }
                 for item in statuses
                 if item.status is not ToolState.READY
             ][:50],
         }
+        checks["mcp_integrations"] = [
+            {
+                "key": item.key,
+                "status": item.status.value,
+                "enabled": item.enabled,
+                "configured": item.configured,
+                "reachable": item.reachable,
+                "version": item.version,
+                "reason": item.reason,
+            }
+            for item in statuses
+            if item.execution == "mcp"
+        ]
         return {
             "status": "ok" if healthy else "degraded",
             "checks": checks,
@@ -346,7 +370,20 @@ def register_tools(mcp: MCPServer) -> None:
                     "verification": report.verification,
                     "status": report.status.value,
                     "reason": report.reason,
+                    "binary_path": report.binary_path,
+                    "resolved_path": report.resolved_path,
+                    "discovery_source": report.discovery_source,
                     "version": report.version,
+                    "dependencies_ok": report.dependencies_ok,
+                    "missing_dependencies": report.missing_dependencies,
+                    "compatible": report.compatible,
+                    "compatibility_notes": report.compatibility_notes,
+                    "configured": report.configured,
+                    "enabled": report.enabled,
+                    "reachable": report.reachable,
+                    "os_supported": report.os_supported,
+                    "install_instructions": report.install_instructions,
+                    "custom_path_env": report.custom_path_env,
                     "implementation_stage": report.implementation_stage,
                     "operations": spec.capabilities if spec else [],
                     "required_credentials": list(spec.credentials) if spec else [],
@@ -355,6 +392,7 @@ def register_tools(mcp: MCPServer) -> None:
                 }
             )
         return {
+            "environment": app.registry.environment_info.environment,
             "count": len(items),
             "items": items,
             "note": (
@@ -366,15 +404,31 @@ def register_tools(mcp: MCPServer) -> None:
     @mcp.tool(title="Integration status", annotations=READ_LOCAL)
     @_guard
     async def integration_status(
-        ctx: Context, tool: str, deep: bool = False, refresh: bool = False
+        ctx: Context, tool: str, deep: bool = True, refresh: bool = False
     ) -> dict[str, Any]:
-        """Return readiness for one integration, including the exact reason."""
+        """Return readiness for one integration, including resolved path, version, compatibility and OS install guidance."""
 
         app = app_context(ctx)
         if app.registry.spec(tool) is None:
             raise NotFoundError(f"unknown integration: {tool}", details={"available": app.registry.keys()})
         report = await app.registry.status(tool, deep=deep, refresh=refresh)
         return _dump(report)
+
+    @mcp.tool(title="Integration readiness report", annotations=READ_LOCAL)
+    @_guard
+    async def integration_readiness(
+        ctx: Context,
+        profile: str = "all",
+        deep: bool = True,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Detect host OS/distro, discover existing binaries, validate API/MCP config, and plan missing installs without installing."""
+
+        app = app_context(ctx)
+        try:
+            return await app.registry.install_plan(profile=profile, deep=deep, refresh=refresh)
+        except ValueError as exc:
+            raise InputValidationError(str(exc)) from exc
 
     @mcp.tool(title="Describe integration", annotations=READ_LOCAL)
     @_guard
@@ -393,8 +447,15 @@ def register_tools(mcp: MCPServer) -> None:
             "execution": spec.execution,
             "safety": spec.safety.value,
             "verification": spec.verification,
+            "environment": app.registry.environment_info.environment,
             "binary": spec.binary,
             "install_hint": spec.install_hint,
+            "install_instructions": app.registry.install_instructions_for(tool),
+            "custom_path_env": (
+                f"WIREFOX_BINARY_{spec.key.upper()}"
+                if spec.execution in {"cli", "mcp"}
+                else None
+            ),
             "docs_url": spec.docs_url,
             "license": spec.license,
             "os_support": list(spec.os_support),

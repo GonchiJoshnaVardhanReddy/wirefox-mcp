@@ -38,7 +38,13 @@ class ToolSpec:
     safety: SafetyClass
     operations: dict[str, OperationSpec]
     binary: str | None = None
+    binary_aliases: tuple[str, ...] = ()
     version_args: tuple[str, ...] = ("--version",)
+    fallback_version_args: tuple[str, ...] = ()
+    health_return_codes: tuple[int, ...] = (0,)
+    compatibility_markers: tuple[str, ...] = ()
+    incompatible_markers: tuple[str, ...] = ()
+    required_binaries: tuple[str, ...] = ()
     credentials: tuple[str, ...] = ()
     install_hint: str | None = None
     docs_url: str | None = None
@@ -128,6 +134,12 @@ class BaseAdapter(ABC):
 
     async def validate_configuration(self) -> list[str]:
         return []
+
+    async def validate_dependencies(self) -> list[str]:
+        return []
+
+    def health_details(self) -> dict[str, Any]:
+        return {}
 
     async def health_check(self, *, deep: bool = False) -> tuple[bool, str, str | None]:
         return True, "adapter initialized", None

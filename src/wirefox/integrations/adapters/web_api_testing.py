@@ -80,6 +80,12 @@ class MitmproxyAdapter(CLIAdapter):
         },
     )
 
+    async def validate_dependencies(self) -> list[str]:
+        missing = await super().validate_dependencies()
+        if not _ADDON_PATH.is_file():
+            missing.append(f"missing WireFox mitmproxy redaction addon: {_ADDON_PATH}")
+        return missing
+
     def build_env(self, ctx: ExecutionContext) -> dict[str, str] | None:
         env = dict(self.settings.tool_environment())
         env["WIREFOX_MITM_OUT"] = str(ctx.workdir / "flows.jsonl")
@@ -247,7 +253,9 @@ class JwtToolAdapter(CLIAdapter):
         execution="cli",
         safety=SafetyClass.PASSIVE,
         binary="jwt_tool",
+        binary_aliases=("jwt_tool.py",),
         version_args=("-h",),
+        health_return_codes=(0, 1, 2),
         install_hint="pipx install jwt-tool",
         docs_url="https://github.com/ticarpi/jwt_tool/wiki",
         license="GPL-3.0",
@@ -427,6 +435,7 @@ class RestlerAdapter(MultiStepCLIAdapter):
         safety=SafetyClass.INTRUSIVE,
         binary="restler",
         version_args=("--help",),
+        health_return_codes=(0, 1, 2),
         install_hint="https://github.com/microsoft/restler-fuzzer",
         docs_url="https://github.com/microsoft/restler-fuzzer/blob/main/docs/user-guide/Tutorial.md",
         license="MIT",

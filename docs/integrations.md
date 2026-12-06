@@ -5,31 +5,33 @@ WireFox exposes **186 catalogue entries** (**240 total operations**):
 - **123 executable adapters** (**177 executable operations**): `94` CLI, `26` API, `1` library (`dns`), and `2` outbound MCP (`burp_suite`, `caido_mcp`).
 - **63 manual handoffs** (`ToolState.MANUAL`, **63 operations**): visible inventory entries that are never executed autonomously.
 
-The authoritative runtime view is:
+The authoritative runtime views are:
 
 ```bash
+wirefox tools discover
 wirefox tools list --deep
 wirefox tools status <key> --deep
+wirefox tools install-plan --profile all
 ```
 
-or the MCP tools `integrations_list`, `integration_status` and `integration_describe`.
+or the MCP tools `integrations_list`, `integration_status`, `integration_readiness` and `integration_describe`.
 
 ## Readiness states
 
 | State | Meaning |
 | --- | --- |
-| `READY` | Binary found, credentials/configuration satisfied and the adapter can run |
-| `NOT_INSTALLED` | Required CLI binary is missing from `PATH` |
-| `MISSING_DEPENDENCY` | A Python or system dependency is missing |
-| `API_KEY_REQUIRED` | A declared credential is not configured |
-| `CONFIGURATION_ERROR` | A URL or setting is missing/invalid |
+| `READY` | Existing binary/API/MCP integration verified (`binary_path`, `resolved_path`, version, dependencies and compatibility OK); reused in place and never reinstalled |
+| `NOT_INSTALLED` | Required CLI binary not found via custom overrides, `PATH`, or platform search directories; includes OS-specific manual install guidance (requires operator approval) |
+| `MISSING_DEPENDENCY` | Binary present, but a required companion dependency or runtime version is missing (e.g. JDK 17+ for Ghidra, PowerShell `MicroBurst` module, CodeQL extractor packs) |
+| `API_KEY_REQUIRED` | A declared credential is not configured (checked without exposing secret values) |
+| `CONFIGURATION_ERROR` | A required URL, server setting, or explicit `WIREFOX_BINARY_<KEY>` override is missing or invalid |
 | `DISABLED` | Listed in `WIREFOX_DISABLED_TOOLS` or explicitly disabled (`burp_suite`, `caido_mcp`) |
 | `MANUAL` | Operator-assisted handoff only (`execution=manual`); never executed autonomously |
 | `UNSUPPORTED` | Catalogue entry or capability with no executable adapter |
-| `HEALTH_CHECK_FAILED` | The binary/API responded but the health check failed |
+| `HEALTH_CHECK_FAILED` | Binary/API/MCP responded but version, compatibility, or reachability check failed (e.g. incompatible binary collision or unreachable MCP endpoint) |
 | `REGISTERED` / `IMPLEMENTED` | Lifecycle stages reported via `implementation_stage` / reserved states |
 
-Readiness is environment-specific. A fresh install has no security binaries and no API keys, so most adapters report `NOT_INSTALLED` or `API_KEY_REQUIRED`. That is expected and is reported honestly.
+Readiness is environment-aware. On Kali Linux, Debian/Ubuntu, Arch Linux, Windows or Docker, WireFox discovers existing user-managed binaries first (`WIREFOX_BINARY_<KEY>`, `WIREFOX_TOOL_PATHS`, `PATH`, and platform directories such as `/usr/sbin`, `~/go/bin`, `~/.local/bin`, `/usr/share/ghidra/support`), reports compatible tools as `READY`, and generates tailored installation instructions only for genuinely missing tools.
 
 ## Verification levels
 

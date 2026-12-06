@@ -73,8 +73,10 @@ The server refuses to start Streamable HTTP with no token unless `WIREFOX_ALLOW_
 | `WIREFOX_TOOL_HEALTH_CACHE_SECONDS` | `120` | Tool status cache |
 | `WIREFOX_PASSTHROUGH_ENV` | empty | Comma-separated environment variables passed to child tools. Use sparingly |
 | `WIREFOX_DISABLED_TOOLS` | empty | Comma-separated integration keys to disable |
+| `WIREFOX_TOOL_PATHS` | empty | JSON map (`{"nmap":"/opt/nmap"}`) or `key=path,key2=path2` overrides pointing WireFox at custom user-managed binaries |
+| `WIREFOX_BINARY_<TOOL_KEY>` | empty | Per-tool executable path override (e.g. `WIREFOX_BINARY_HTTPX=/usr/bin/httpx-toolkit`); takes precedence over `WIREFOX_TOOL_PATHS` and `PATH` |
 
-Child processes receive a minimal environment (PATH, home, temp and OS essentials) plus only the variables listed in `WIREFOX_PASSTHROUGH_ENV`. API credentials are not passed to CLI tools unless you explicitly add them there.
+Child processes receive a minimal environment (`PATH`, `GOPATH`/`GOBIN`, home, temp and OS essentials) plus only the variables listed in `WIREFOX_PASSTHROUGH_ENV`. API credentials are not passed to CLI tools unless you explicitly add them there. WireFox always executes the discovered user-managed binary and never installs duplicates or overwrites existing tool configurations.
 
 ## Governance
 

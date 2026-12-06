@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 SECRET_FIELDS = (
     "shodan_api_key",
@@ -120,6 +121,7 @@ class Settings(BaseSettings):
     tool_health_cache_seconds: int = Field(default=120, ge=5, le=3600)
     passthrough_env: str = ""
     disabled_tools: str = ""
+    tool_paths: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
 
     # Governance
     scope_required: bool = True
@@ -182,6 +184,45 @@ class Settings(BaseSettings):
             raise ValueError("log_level must be a standard logging level")
         return level
 
+    @field_validator("tool_paths", mode="before")
+    @classmethod
+    def _parse_tool_paths(cls, value: Any) -> dict[str, str]:
+        if value is None or value == "":
+            return {}
+        if isinstance(value, dict):
+            return {
+                str(k).strip().lower(): str(v).strip()
+                for k, v in value.items()
+                if str(k).strip() and str(v).strip()
+            }
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return {}
+            if raw.startswith("{"):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, dict):
+                    raise ValueError("WIREFOX_TOOL_PATHS JSON must be an object mapping tool keys to paths")
+                return {
+                    str(k).strip().lower(): str(v).strip()
+                    for k, v in parsed.items()
+                    if str(k).strip() and str(v).strip()
+                }
+            mapping: dict[str, str] = {}
+            for chunk in raw.replace(";", ",").split(","):
+                entry = chunk.strip()
+                if not entry:
+                    continue
+                if "=" not in entry:
+                    raise ValueError(
+                        f"invalid WIREFOX_TOOL_PATHS entry {entry!r}; expected key=path or JSON object"
+                    )
+                key, path = entry.split("=", 1)
+                if key.strip() and path.strip():
+                    mapping[key.strip().lower()] = path.strip()
+            return mapping
+        raise ValueError("tool_paths must be a mapping or string")
+
     @model_validator(mode="after")
     def _normalize(self) -> Settings:
         if self.database_url.startswith("sqlite:///"):
@@ -223,6 +264,21 @@ class Settings(BaseSettings):
         db_path = self.database_path
         if db_path is not None:
             db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def custom_binary_path(self, key: str) -> str | None:
+        """Return an operator-configured custom binary path for an integration, if any."""
+
+        normalized = key.strip().lower()
+        env_key = f"WIREFOX_BINARY_{normalized.upper()}"
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return env_val
+        mapped = self.tool_paths.get(normalized, "").strip()
+        if mapped:
+            return mapped
+        if normalized == "ghidra" and self.ghidra_headless_path.strip():
+            return self.ghidra_headless_path.strip()
+        return None
 
     def secret_value(self, field_name: str) -> str | None:
         value = getattr(self, field_name, None)
@@ -267,6 +323,8 @@ class Settings(BaseSettings):
             "XDG_CONFIG_HOME",
             "XDG_CACHE_HOME",
             "JAVA_HOME",
+            "GOPATH",
+            "GOBIN",
         }
         env = {k: v for k, v in os.environ.items() if k.upper() in keep}
         for key in self.passthrough_env_list:

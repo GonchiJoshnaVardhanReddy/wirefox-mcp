@@ -77,6 +77,33 @@ class CodeQLAdapter(MultiStepCLIAdapter):
         },
     )
 
+    async def health_check(self, *, deep: bool = False) -> tuple[bool, str, str | None]:
+        ok, reason, version = await super().health_check(deep=deep)
+        if not ok or not deep or self.runner is None or not self.binary_path:
+            return ok, reason, version
+        try:
+            pack_res = await self.runner.run(
+                [self.binary_path, "resolve", "languages", "--format=json"],
+                job_id="health:codeql:packs",
+                timeout=10,
+                max_output_bytes=64 * 1024,
+            )
+        except Exception:
+            return ok, reason, version
+        if pack_res.returncode == 0 and pack_res.stdout.strip():
+            langs, errs = parse_json_document(pack_res.stdout)
+            if not errs and isinstance(langs, dict) and not langs:
+                self._last_health.update(
+                    {
+                        "dependencies_ok": False,
+                        "missing_dependencies": ["CodeQL language extractor packs"],
+                        "health_ok": False,
+                        "compatible": True,
+                    }
+                )
+                return False, "CodeQL CLI found, but no language extractor packs are installed", version
+        return ok, reason, version
+
     def build_commands(self, ctx: ExecutionContext) -> list[list[str]]:
         source_root = validated_local_path(ctx.params.get("path") or ctx.normalized_target, require_dir=True)
         language = str(ctx.params.get("language") or "python").strip().lower()

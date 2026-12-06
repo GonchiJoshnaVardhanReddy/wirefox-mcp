@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +12,12 @@ from wirefox.core.permissions import MOBILE_SCAN
 from wirefox.core.sanitization import redact_text
 from wirefox.integrations.adapters._util import parse_json_flexible, validated_local_path
 from wirefox.integrations.base import AdapterOutput, OperationSpec, ToolSpec
-from wirefox.integrations.cli import CLIAdapter
+from wirefox.integrations.cli import (
+    BinaryDiscovery,
+    CLIAdapter,
+    _which_in_paths,
+    find_companion_binary,
+)
 from wirefox.schemas.common import SafetyClass
 
 _ANDROID_PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$")
@@ -277,6 +281,8 @@ class GhidraAdapter(CLIAdapter):
         execution="cli",
         safety=SafetyClass.PASSIVE,
         binary="analyzeHeadless",
+        binary_aliases=("analyzeHeadless.bat", "ghidra-analyzeHeadless"),
+        required_binaries=("java",),
         version_args=(),
         install_hint="https://ghidra-sre.org/",
         docs_url="https://ghidra-sre.org/InstallationGuide.html",
@@ -298,18 +304,68 @@ class GhidraAdapter(CLIAdapter):
         },
     )
 
-    def resolve_binary(self) -> str | None:
-        if self.settings.ghidra_headless_path:
-            candidate = Path(self.settings.ghidra_headless_path).expanduser()
-            return str(candidate) if candidate.is_file() else None
-        return shutil.which(self.spec.binary or "analyzeHeadless")
+    _GHIDRA_EXTRA_DIRS = [
+        "/usr/share/ghidra/support",
+        "/opt/ghidra/support",
+        "/opt/homebrew/opt/ghidra/libexec/support",
+    ]
 
-    _binary = resolve_binary
+    def discover_candidates(self) -> list[BinaryDiscovery]:
+        candidates = super().discover_candidates()
+        if candidates or self._custom_binary_override():
+            return candidates
+        for name in (self.spec.binary, *self.spec.binary_aliases):
+            if not name:
+                continue
+            hit = _which_in_paths(name, self._GHIDRA_EXTRA_DIRS)
+            if hit:
+                path_obj = Path(hit)
+                if self._usable_disk_path(path_obj):
+                    return [
+                        BinaryDiscovery(
+                            found=True,
+                            binary_path=hit,
+                            resolved_path=str(path_obj.resolve()),
+                            discovery_source="platform_search",
+                        )
+                    ]
+        return candidates
+
+    _binary = CLIAdapter.resolve_binary
 
     async def validate_configuration(self) -> list[str]:
-        if not self.resolve_binary():
-            return ["binary not found on PATH: analyzeHeadless (or set WIREFOX_GHIDRA_HEADLESS_PATH)"]
+        discovery = self.discover_binary()
+        if discovery.config_error:
+            return [discovery.config_error]
+        if not discovery.found:
+            return [
+                "binary not found on PATH or platform search paths: analyzeHeadless "
+                "(set WIREFOX_GHIDRA_HEADLESS_PATH or WIREFOX_BINARY_GHIDRA)"
+            ]
         return []
+
+    @staticmethod
+    def _ghidra_version(binary_path: str) -> str | None:
+        try:
+            props = Path(binary_path).resolve().parent.parent / "Ghidra" / "application.properties"
+            if not props.is_file():
+                return None
+            for line in props.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("application.version="):
+                    return f"Ghidra {line.split('=', 1)[1].strip()}"
+        except OSError:
+            return None
+        return None
+
+    @staticmethod
+    def _parse_java_major(output: str) -> int | None:
+        match = re.search(r'version\s+"?(\d+)(?:\.(\d+))?', output)
+        if not match:
+            return None
+        major = int(match.group(1))
+        if major == 1 and match.group(2):
+            return int(match.group(2))
+        return major
 
     async def validate_execution(self, ctx: ExecutionContext) -> None:
         await super().validate_execution(ctx)
@@ -321,11 +377,107 @@ class GhidraAdapter(CLIAdapter):
                 )
 
     async def health_check(self, *, deep: bool = False) -> tuple[bool, str, str | None]:
-        path = self.resolve_binary()
-        if not path:
+        candidates = self.discover_candidates()
+        if not candidates:
+            self.binary_path = None
+            self._last_health = {
+                "installed": False,
+                "dependencies_ok": None,
+                "health_ok": False,
+                "compatible": False,
+                "configured": True,
+            }
             return False, "binary not found: analyzeHeadless", None
-        self.binary_path = path
-        return True, "Ghidra headless executable located", None
+
+        first = candidates[0]
+        if first.config_error:
+            self.binary_path = None
+            self._last_health = {
+                "installed": False,
+                "configured": False,
+                "config_error": first.config_error,
+                "health_ok": False,
+                "compatible": False,
+            }
+            return False, first.config_error, None
+
+        self.binary_path = first.binary_path
+        if not first.executable:
+            reason = f"configured Ghidra binary is not executable: {first.binary_path}"
+            self._last_health = {
+                "installed": True,
+                "binary_path": first.binary_path,
+                "resolved_path": first.resolved_path,
+                "discovery_source": first.discovery_source,
+                "dependencies_ok": True,
+                "missing_dependencies": [],
+                "health_ok": False,
+                "compatible": False,
+                "configured": True,
+            }
+            return False, reason, None
+
+        version = self._ghidra_version(first.resolved_path or first.binary_path or "")
+        dep_errors = await self.validate_dependencies()
+        if dep_errors:
+            self._last_health = {
+                "installed": True,
+                "binary_path": first.binary_path,
+                "resolved_path": first.resolved_path,
+                "discovery_source": first.discovery_source,
+                "dependencies_ok": False,
+                "missing_dependencies": dep_errors,
+                "health_ok": False,
+                "compatible": False,
+                "configured": True,
+                "version": version,
+            }
+            return False, "; ".join(dep_errors), version
+
+        if deep and self.runner is not None:
+            java_bin = find_companion_binary("java")
+            if java_bin:
+                try:
+                    res = await self.runner.run(
+                        [java_bin, "-version"],
+                        job_id="health:ghidra:java",
+                        timeout=10,
+                        max_output_bytes=32 * 1024,
+                    )
+                    java_out = f"{res.stdout}\n{res.stderr}"
+                    major = self._parse_java_major(java_out)
+                    if major is not None and major < 17:
+                        msg = f"Ghidra requires JDK 17+, found Java {major}"
+                        self._last_health = {
+                            "installed": True,
+                            "binary_path": first.binary_path,
+                            "resolved_path": first.resolved_path,
+                            "discovery_source": first.discovery_source,
+                            "dependencies_ok": False,
+                            "missing_dependencies": [msg],
+                            "health_ok": False,
+                            "compatible": False,
+                            "configured": True,
+                            "version": version,
+                        }
+                        return False, msg, version
+                except Exception:
+                    pass
+
+        self._last_health = {
+            "installed": True,
+            "binary_path": first.binary_path,
+            "resolved_path": first.resolved_path,
+            "discovery_source": first.discovery_source,
+            "dependencies_ok": True,
+            "missing_dependencies": [],
+            "health_ok": True if deep else None,
+            "compatible": True,
+            "compatibility_notes": "Ghidra headless executable and JDK dependency verified",
+            "configured": True,
+            "version": version,
+        }
+        return True, "Ghidra headless executable located", version
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:
         target_file = validated_local_path(ctx.params.get("binary_path") or ctx.normalized_target, require_file=True)

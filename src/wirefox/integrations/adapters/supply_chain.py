@@ -497,6 +497,8 @@ class DependencyCheckAdapter(CLIAdapter):
         execution="cli",
         safety=SafetyClass.PASSIVE,
         binary="dependency-check",
+        binary_aliases=("dependency-check.sh", "dependency-check.bat"),
+        required_binaries=("java",),
         version_args=("--version",),
         install_hint="https://jeremylong.github.io/DependencyCheck/dependency-check-cli/",
         docs_url="https://dependency-check.github.io/DependencyCheck/",

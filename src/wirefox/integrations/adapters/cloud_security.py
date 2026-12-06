@@ -231,7 +231,8 @@ class RoadtoolsAdapter(CLIAdapter):
         execution="cli",
         safety=SafetyClass.SENSITIVE,
         binary="roadrecon",
-        version_args=("--version",),
+        version_args=("-h",),
+        health_return_codes=(0, 1, 2),
         install_hint="pipx install roadrecon",
         docs_url="https://github.com/dirkjanm/ROADtools",
         license="MIT",
@@ -500,23 +501,77 @@ class MicroBurstAdapter(CLIAdapter):
         },
     )
 
-    def resolve_binary(self) -> str | None:
-        found = super().resolve_binary()
-        if found and os.name == "nt":
-            path = Path(found)
-            if "windowsapps" in {p.lower() for p in path.parts}:
-                try:
-                    if path.stat().st_size == 0:
-                        return None
-                except OSError:
-                    return None
-        return found
+    @staticmethod
+    def _is_unusable_windowsapps_pwsh(raw_path: str | None) -> bool:
+        if not raw_path or os.name != "nt":
+            return False
+        path = Path(raw_path)
+        if "windowsapps" not in {p.lower() for p in path.parts}:
+            return False
+        try:
+            return path.stat().st_size == 0
+        except OSError:
+            return True
+
+    def discover_candidates(self) -> list[Any]:
+        candidates = super().discover_candidates()
+        return [c for c in candidates if not self._is_unusable_windowsapps_pwsh(c.binary_path)]
 
     async def health_check(self, *, deep: bool = False) -> tuple[bool, str, str | None]:
-        self.binary_path = self.resolve_binary()
-        if not self.binary_path:
+        candidates = self.discover_candidates()
+        if not candidates:
+            self.binary_path = None
+            self._last_health = {
+                "installed": False,
+                "dependencies_ok": False,
+                "missing_dependencies": ["pwsh"],
+                "health_ok": False,
+                "compatible": False,
+                "configured": True,
+            }
             return False, "usable pwsh binary not found on PATH", None
+
+        first = candidates[0]
+        if first.config_error:
+            self.binary_path = None
+            self._last_health = {
+                "installed": False,
+                "configured": False,
+                "config_error": first.config_error,
+                "health_ok": False,
+                "compatible": False,
+            }
+            return False, first.config_error, None
+
+        self.binary_path = first.binary_path
+        if not first.executable:
+            reason = f"configured pwsh binary is not executable: {first.binary_path}"
+            self._last_health = {
+                "installed": True,
+                "binary_path": first.binary_path,
+                "resolved_path": first.resolved_path,
+                "discovery_source": first.discovery_source,
+                "dependencies_ok": True,
+                "missing_dependencies": [],
+                "health_ok": False,
+                "compatible": False,
+                "configured": True,
+            }
+            return False, reason, None
+
         if not deep or self.runner is None:
+            self._last_health = {
+                "installed": True,
+                "binary_path": first.binary_path,
+                "resolved_path": first.resolved_path,
+                "discovery_source": first.discovery_source,
+                "dependencies_ok": True,
+                "missing_dependencies": [],
+                "health_ok": None,
+                "compatible": None,
+                "compatibility_notes": "pwsh binary present; MicroBurst module verified on deep check",
+                "configured": True,
+            }
             return True, "pwsh binary present; MicroBurst module verified on deep check", None
         try:
             result = await self.runner.run(
@@ -532,11 +587,48 @@ class MicroBurstAdapter(CLIAdapter):
                 max_output_bytes=64 * 1024,
             )
         except Exception as exc:
+            self._last_health = {
+                "installed": True,
+                "binary_path": first.binary_path,
+                "resolved_path": first.resolved_path,
+                "discovery_source": first.discovery_source,
+                "dependencies_ok": False,
+                "missing_dependencies": ["PowerShell module MicroBurst"],
+                "health_ok": False,
+                "compatible": False,
+                "configured": True,
+            }
             return False, f"MicroBurst check failed: {exc}", None
         line = (result.stdout or result.stderr).strip().splitlines()
         version = line[0][:200] if line else None
         if result.returncode != 0:
+            self._last_health = {
+                "installed": True,
+                "binary_path": first.binary_path,
+                "resolved_path": first.resolved_path,
+                "discovery_source": first.discovery_source,
+                "dependencies_ok": False,
+                "missing_dependencies": ["PowerShell module MicroBurst"],
+                "health_ok": False,
+                "compatible": True,
+                "compatibility_notes": "pwsh present, but MicroBurst PowerShell module is not installed",
+                "configured": True,
+                "version": version,
+            }
             return False, f"MicroBurst module unavailable or check returned {result.returncode}", version
+        self._last_health = {
+            "installed": True,
+            "binary_path": first.binary_path,
+            "resolved_path": first.resolved_path,
+            "discovery_source": first.discovery_source,
+            "dependencies_ok": True,
+            "missing_dependencies": [],
+            "health_ok": True,
+            "compatible": True,
+            "compatibility_notes": "pwsh and MicroBurst module verified",
+            "configured": True,
+            "version": version,
+        }
         return True, "pwsh and MicroBurst module verified", version
 
     def build_argv(self, ctx: ExecutionContext) -> list[str]:

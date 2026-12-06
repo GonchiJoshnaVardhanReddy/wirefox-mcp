@@ -18,10 +18,12 @@ import os
 import re
 import shlex
 import shutil
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from wirefox.core.context import ExecutionContext
+from wirefox.core.environment import platform_search_directories
 from wirefox.core.errors import (
     ConfigurationError,
     ExecutionError,
@@ -33,7 +35,7 @@ from wirefox.core.normalizer import normalize_severity
 from wirefox.core.permissions import TRAFFIC_ANALYSIS
 from wirefox.core.sanitization import redact_text, redact_value
 from wirefox.core.validation import is_domain_within_scope, is_private_or_reserved
-from wirefox.integrations.adapters._util import safe_int
+from wirefox.integrations.adapters._util import reject_unc_path, safe_int
 from wirefox.integrations.base import (
     AdapterOutput,
     Artifact,
@@ -41,6 +43,7 @@ from wirefox.integrations.base import (
     OperationSpec,
     ToolSpec,
 )
+from wirefox.integrations.cli import _is_windows_store_zero_alias, _which_in_paths
 from wirefox.mcp_clients.client import (
     McpClientManager,
     McpConnection,
@@ -357,6 +360,33 @@ class CaidoMcpAdapter(BaseAdapter):
         super().__init__(settings, runner=runner, http=http, mcp_clients=mcp_clients)
         self._owns_manager = mcp_clients is None
         self._manager = mcp_clients or McpClientManager()
+        self._last_health: dict[str, Any] = {}
+
+    def _resolve_stdio_command(self, command: str) -> tuple[str | None, str | None]:
+        custom_getter = getattr(self.settings, "custom_binary_path", None)
+        custom = custom_getter(self.spec.key) if callable(custom_getter) else None
+        if custom:
+            try:
+                clean = reject_unc_path(custom)
+            except InputValidationError as exc:
+                return None, exc.message
+            candidate = Path(clean).expanduser()
+            if not candidate.is_file() or _is_windows_store_zero_alias(candidate):
+                return None, f"configured custom Caido MCP binary not found: {clean}"
+            return str(candidate), None
+        direct = Path(command).expanduser()
+        if direct.is_absolute() or direct.parent != Path("."):
+            return (str(direct), None) if direct.is_file() else (None, f"Caido MCP binary not found: {command}")
+        which_hit = shutil.which(command)
+        if which_hit:
+            p = Path(which_hit)
+            if not p.exists() or not _is_windows_store_zero_alias(p):
+                return which_hit, None
+        os_family: Any = "windows" if os.name == "nt" else "linux"
+        plat_hit = _which_in_paths(command, platform_search_directories(os_family=os_family))
+        if plat_hit and Path(plat_hit).is_file() and not _is_windows_store_zero_alias(Path(plat_hit)):
+            return plat_hit, None
+        return None, f"Caido MCP binary not found on PATH or platform search paths: {command}"
 
     @property
     def enabled(self) -> bool:
@@ -380,6 +410,9 @@ class CaidoMcpAdapter(BaseAdapter):
 
         if transport == "stdio":
             cmd = self.settings.caido_mcp_command.strip()
+            resolved_cmd, cmd_err = self._resolve_stdio_command(cmd)
+            if cmd_err and self.settings.custom_binary_path(self.spec.key):
+                raise ConfigurationError(cmd_err)
             try:
                 args = (
                     tuple(shlex.split(self.settings.caido_mcp_args, posix=os.name != "nt"))
@@ -391,7 +424,7 @@ class CaidoMcpAdapter(BaseAdapter):
             return McpTransportConfig(
                 name="caido_mcp",
                 transport="stdio",
-                command=cmd,
+                command=resolved_cmd or cmd,
                 args=args,
                 env=env,
                 connect_timeout_seconds=float(self.settings.caido_mcp_connect_timeout_seconds),
@@ -424,10 +457,12 @@ class CaidoMcpAdapter(BaseAdapter):
         )
         if self.settings.caido_mcp_transport == "stdio":
             cmd = self.settings.caido_mcp_command.strip()
-            if not cmd:
+            if not cmd and not self.settings.custom_binary_path(self.spec.key):
                 errors.append("missing configuration: CAIDO_MCP_COMMAND")
-            elif not shutil.which(cmd):
-                errors.append(f"Caido MCP binary not found on PATH: {cmd}")
+            else:
+                _, cmd_err = self._resolve_stdio_command(cmd)
+                if cmd_err:
+                    errors.append(cmd_err)
             if self.settings.caido_mcp_args:
                 try:
                     shlex.split(self.settings.caido_mcp_args, posix=os.name != "nt")
@@ -448,16 +483,59 @@ class CaidoMcpAdapter(BaseAdapter):
                 errors.append("CAIDO_MCP_URL must include the full Streamable HTTP path (e.g. /mcp)")
         return errors
 
+    def health_details(self) -> dict[str, Any]:
+        if self._last_health:
+            return dict(self._last_health)
+        return {
+            "enabled": self.enabled,
+            "configured": False,
+            "reachable": None,
+            "transport": self.settings.caido_mcp_transport,
+            "endpoint": self.settings.caido_mcp_command
+            if self.settings.caido_mcp_transport == "stdio"
+            else self.settings.caido_mcp_url,
+        }
+
     async def health_check(self, *, deep: bool = False) -> tuple[bool, str, str | None]:
         errors = await self.validate_configuration()
+        endpoint = (
+            self.settings.caido_mcp_command
+            if self.settings.caido_mcp_transport == "stdio"
+            else self.settings.caido_mcp_url
+        )
         if errors:
+            self._last_health = {
+                "enabled": self.enabled,
+                "configured": False,
+                "reachable": False if deep else None,
+                "transport": self.settings.caido_mcp_transport,
+                "endpoint": endpoint,
+                "health_ok": False,
+            }
             return False, "; ".join(errors), None
         if not deep:
+            self._last_health = {
+                "enabled": True,
+                "configured": True,
+                "reachable": None,
+                "transport": self.settings.caido_mcp_transport,
+                "endpoint": endpoint,
+                "health_ok": None,
+                "version": CAIDO_MCP_PINNED_VERSION,
+            }
             return True, f"Caido MCP configured ({self.settings.caido_mcp_transport}, read-only)", CAIDO_MCP_PINNED_VERSION
         try:
             conn = await self._manager.connection(self._transport_config(), refresh=True)
             await conn.ping()
         except (McpClientError, McpTimeoutError) as exc:
+            self._last_health = {
+                "enabled": True,
+                "configured": True,
+                "reachable": False,
+                "transport": self.settings.caido_mcp_transport,
+                "endpoint": endpoint,
+                "health_ok": False,
+            }
             return False, redact_text(str(exc)), None
         valid_tools = [
             name
@@ -465,8 +543,26 @@ class CaidoMcpAdapter(BaseAdapter):
             if name in ALLOWED_READONLY_REMOTE_TOOLS and tool.name_valid and tool.schema_valid
         ]
         if not valid_tools:
+            self._last_health = {
+                "enabled": True,
+                "configured": True,
+                "reachable": True,
+                "transport": self.settings.caido_mcp_transport,
+                "endpoint": endpoint,
+                "health_ok": False,
+            }
             return False, "Caido MCP session initialized but exposed zero valid read-only tools", None
         version = conn.server.version if conn.server else CAIDO_MCP_PINNED_VERSION
+        self._last_health = {
+            "enabled": True,
+            "configured": True,
+            "reachable": True,
+            "transport": self.settings.caido_mcp_transport,
+            "endpoint": endpoint,
+            "health_ok": True,
+            "version": version,
+            "valid_tools": len(valid_tools),
+        }
         return True, f"Caido MCP initialized ({len(valid_tools)} valid read-only tools)", version
 
     async def _connect(self) -> McpConnection:

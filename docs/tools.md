@@ -1,6 +1,6 @@
 # Tools reference
 
-WireFox registers 40 MCP tools. Every tool returns JSON-serializable data. Tool failures are raised as MCP `ToolError` with a typed `code`, `message` and `details`; execution failures inside `run_integration` are returned as a normalized result with `success=false` so the client can inspect the scan record and error code.
+WireFox registers 41 MCP tools. Every tool returns JSON-serializable data. Tool failures are raised as MCP `ToolError` with a typed `code`, `message` and `details`; execution failures inside `run_integration` are returned as a normalized result with `success=false` so the client can inspect the scan record and error code.
 
 For a generated flat inventory of every MCP tool, integration key and operation name, see [All tool names](tool-names.md).
 
@@ -38,9 +38,10 @@ wirefox engagement create --org "Example Corp" --domain example.com --days 14
 
 | Tool | Parameters | Purpose |
 | --- | --- | --- |
-| `integrations_list` | `module`, `execution`, `safety`, `status`, `deep=false`, `refresh=false` | Filter the 186-entry catalogue |
-| `integration_status` | `tool`, `deep=false`, `refresh=false` | Readiness, reason, credentials, verification level, `implementation_stage`, OS support and limitations |
-| `integration_describe` | `tool` | Operations, target kinds, methods, safety and approval requirements. MCP adapters also include adapter-specific details |
+| `integrations_list` | `module`, `execution`, `safety`, `status`, `deep=false`, `refresh=false` | Filter the 186-entry catalogue with resolved paths, dependency/compatibility status and install instructions when missing |
+| `integration_status` | `tool`, `deep=true`, `refresh=false` | Executable path resolution, version, dependency/compatibility check, secret-safe credential posture, MCP reachability and OS install instructions when missing |
+| `integration_readiness` | `profile="all"`, `deep=true`, `refresh=false` | Full host-environment audit: skips already-installed `READY` tools and returns an approval-required install plan only for missing tools |
+| `integration_describe` | `tool` | Operations, target kinds, methods, safety, custom path env var, OS-tailored install guidance and adapter-specific details |
 
 Status values: `READY`, `NOT_INSTALLED`, `MISSING_DEPENDENCY`, `API_KEY_REQUIRED`, `CONFIGURATION_ERROR`, `DISABLED`, `MANUAL`, `UNSUPPORTED`, `HEALTH_CHECK_FAILED` (plus reserved lifecycle states `REGISTERED` and `IMPLEMENTED`).
 
